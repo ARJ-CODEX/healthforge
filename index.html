@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0f">
+<meta name="description" content="HealthForge for Android by A.R.J. Private, local-only health tracking: water, weight and BMI, sleep, steps, heart rate, blood pressure, glucose, mood, and medication reminders.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'none'; font-src 'self'; base-uri 'none'; form-action 'none'">
+<title>HealthForge</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#viewTitle">Skip to content</a>
+<div id="app">
+  <header id="topbar">
+    <button id="menuBtn" class="icon-btn" type="button" aria-label="Open menu" aria-haspopup="true" aria-expanded="false">&#9776;</button>
+    <button id="backBtn" class="icon-btn" type="button" aria-label="Back" hidden>&#8592;</button>
+    <img class="brand-icon" src="icon-192.png" alt="" width="40" height="40">
+    <div class="top-title">
+      <h1 id="viewTitle">HealthForge</h1>
+      <p id="viewSub">FORGE &middot; A.R.J &middot; private &amp; local-only</p>
+    </div>
+    <button id="quickAddBtn" class="icon-btn accent" type="button" aria-label="Add a health entry">+</button>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section id="view-today" class="view" aria-label="Today dashboard"></section>
+    <section id="view-log" class="view" aria-label="Health log" hidden></section>
+    <section id="view-trends" class="view" aria-label="Trends and charts" hidden></section>
+    <section id="view-calendar" class="view" aria-label="History calendar" hidden></section>
+    <section id="view-more" class="view" aria-label="More: medications, goals, guide, backup" hidden></section>
+  </main>
+
+  <nav id="tabbar" aria-label="Main menu">
+    <button type="button" data-tab="today" class="tab active"><span class="tab-ico" aria-hidden="true">&#9829;</span>Today</button>
+    <button type="button" data-tab="log" class="tab"><span class="tab-ico" aria-hidden="true">&#9776;</span>Log</button>
+    <button type="button" data-tab="trends" class="tab"><span class="tab-ico" aria-hidden="true">&#8599;</span>Trends</button>
+    <button type="button" data-tab="calendar" class="tab"><span class="tab-ico" aria-hidden="true">&#9638;</span>Calendar</button>
+    <button type="button" data-tab="more" class="tab"><span class="tab-ico" aria-hidden="true">&#8943;</span>More</button>
+  </nav>
+</div>
+
+<div id="drawerScrim" hidden></div>
+<aside id="drawer" aria-label="Main menu" aria-hidden="true">
+  <div class="drawer-head">
+    <img src="icon-192.png" alt="" width="46" height="46" class="drawer-icon">
+    <div class="grow"><strong>Health<em>Forge</em></strong><small>FORGE &middot; A.R.J</small></div>
+    <button id="drawerClose" class="icon-btn" type="button" aria-label="Close menu">&#10005;</button>
+  </div>
+  <nav id="drawerNav" aria-label="HealthForge sections"></nav>
+  <p class="drawer-foot">Private &amp; local-only. Not medical advice.<br>github.com/ARJ-CODEX</p>
+</aside>
+<div id="sheetScrim" hidden></div>
+<div id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" hidden>
+  <div class="sheet-head">
+    <h2 id="sheetTitle">Sheet</h2>
+    <button id="sheetClose" class="icon-btn" type="button" aria-label="Close">&#10005;</button>
+  </div>
+  <div id="sheetBody"></div>
+</div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<input id="importFile" type="file" accept=".json,application/json" hidden aria-label="Choose a HealthForge backup file">
+
+<script src="core.js"></script>
+<script src="guide.js"></script>
+<script src="locale-en.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

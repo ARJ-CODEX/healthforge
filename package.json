@@ -1,0 +1,11 @@
+{
+  "author": "A.R.J",
+  "description": "HealthForge for Android: private, local-only health tracking by A.R.J.",
+  "homepage": "https://github.com/ARJ-CODEX/healthforge",
+  "license": "SEE LICENSE IN LICENSE",
+  "name": "healthforge",
+  "private": true,
+  "repository": { "type": "git", "url": "https://github.com/ARJ-CODEX/healthforge.git" },
+  "scripts": { "test": "node --test \"tests/*.test.mjs\"" },
+  "version": "1.0.0"
+}

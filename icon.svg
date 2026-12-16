@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+<stop offset="0" stop-color="#26242c"/><stop offset="1" stop-color="#050508"/></linearGradient>
+<linearGradient id="h" x1="0" y1="0" x2="0" y2="1">
+<stop offset="0" stop-color="#ffd66e"/><stop offset="1" stop-color="#c99327"/></linearGradient></defs>
+<rect x="104" y="104" width="816" height="816" rx="252" fill="url(#g)" stroke="#f2c14e" stroke-width="15"/>
+<rect x="140" y="140" width="744" height="744" rx="216" fill="none" stroke="#e8232e" stroke-width="6" opacity="0.82"/>
+<circle cx="512" cy="512" r="272" fill="none" stroke="#c99327" stroke-width="34"/>
+<path d="M512 240 A272 272 0 0 1 726 680" fill="none" stroke="#e8232e" stroke-width="34"/>
+<circle cx="726" cy="680" r="30" fill="#f2c14e" stroke="#0b0b0f" stroke-width="7"/>
+<circle cx="512" cy="240" r="24" fill="#ff4b52" stroke="#0b0b0f" stroke-width="7"/>
+<path d="M512 690 C430 610 356 548 356 452 C356 386 404 344 458 344 C488 344 506 360 512 378 C518 360 536 344 566 344 C620 344 668 386 668 452 C668 548 594 610 512 690 Z" fill="url(#h)" stroke="#926612" stroke-width="7"/>
+<polyline points="300,512 420,512 466,442 512,586 556,470 592,512 724,512" fill="none" stroke="#0b0b0f" stroke-width="46" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="300,512 420,512 466,442 512,586 556,470 592,512 724,512" fill="none" stroke="#e8232e" stroke-width="30" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

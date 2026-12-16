@@ -1,0 +1,1209 @@
+/* HealthForge app. Copyright (c) A.R.J. All rights reserved.
+   Private, local-only health tracking. Not medical advice. */
+(function () {
+  "use strict";
+  const Core = window.HealthForgeCore;
+  const Guide = window.HealthForgeGuide || [];
+  const KEY = "healthforge.v1";
+  const $ = (s, r) => (r || document).querySelector(s);
+  const $$ = (s, r) => [...(r || document).querySelectorAll(s)];
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  let state = load();
+  let tab = "today";
+  let logFilter = "all";
+  let logLimit = 150; /* cap rendered rows: 20,000 DOM rows froze the log */
+  let trendMetric = "weight";
+  let trendDays = 30;
+  let calCursor = (() => { const d = new Date(); return { y: d.getFullYear(), m: d.getMonth() }; })();
+  let calSelected = Core.dateKey(Date.now());
+  let chartAnim = 0;       /* rAF id; cancelled on every view change */
+  let reminderTimer = 0;   /* single interval; cleared on hide/unload */
+  const notifiedSlots = new Set();
+
+  function load() {
+    let raw = null;
+    try {
+      raw = localStorage.getItem(KEY);
+      return raw ? Core.normalizeState(JSON.parse(raw)) : Core.defaultState();
+    } catch {
+      /* Preserve unreadable data under a side key instead of silently
+         overwriting it on the next save. */
+      try { if (raw) localStorage.setItem(KEY + ".corrupt", raw); } catch { /* full */ }
+      return Core.defaultState();
+    }
+  }
+  /* Returns false when persistence failed (e.g. localStorage quota);
+     callers must not claim success in that case. */
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(state)); return true; }
+    catch { return false; }
+  }
+  const FULL_MSG = "Storage is full, so that was not saved on this phone. " +
+    "Export a backup, then remove old entries.";
+  const savedToast = (ok, msg) => toast(ok ? msg : FULL_MSG);
+  const reducedMotion = () => state.settings.reducedMotion ||
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  function applyMotion() {
+    document.body.classList.toggle("reduced-motion", state.settings.reducedMotion);
+  }
+  let toastTimer = 0;
+  function toast(msg) {
+    const el = $("#toast");
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
+  }
+
+  /* ---------- unit-aware formatting ---------- */
+  const imperial = () => state.settings.units === "imperial";
+  const fmtWeight = (kg) => kg == null ? "—" :
+    imperial() ? Core.fmtNum(Core.kgToLb(kg), 1) + " lb" : Core.fmtNum(kg, 1) + " kg";
+  const fmtWater = (ml) => imperial()
+    ? Core.fmtNum(Core.mlToOz(ml), 0) + " fl oz" : Core.fmtNum(ml, 0) + " ml";
+  const fmtHeight = (cm) => cm == null ? "Not set" :
+    imperial() ? Core.fmtNum(Core.cmToIn(cm), 1) + " in (" + Core.fmtNum(cm, 0) + " cm)"
+               : Core.fmtNum(cm, 0) + " cm";
+
+  const TYPE_META = {
+    water: { icon: "💧", color: "#4db8e8" }, weight: { icon: "⚖️", color: "#f2c14e" },
+    sleep: { icon: "🌙", color: "#9a8cff" }, steps: { icon: "👟", color: "#57c785" },
+    heart: { icon: "♥", color: "#ff4b52" }, bp: { icon: "🩺", color: "#e8232e" },
+    glucose: { icon: "🩸", color: "#ff8a5c" }, mood: { icon: "☀️", color: "#ffd166" },
+    medtaken: { icon: "💊", color: "#c99327" }
+  };
+  const MOODS = ["", "😞", "😐", "🙂", "😊", "🤩"];
+  const MOOD_LABELS = ["", "Low", "Okay", "Good", "Great", "Excellent"];
+
+  function entrySummary(e) {
+    switch (e.type) {
+      case "water": return fmtWater(e.ml) + " of water";
+      case "weight": {
+        const b = Core.bmi(e.kg, state.profile.heightCm);
+        return fmtWeight(e.kg) + (b ? " · BMI " + Core.fmtNum(b, 1) : "");
+      }
+      case "sleep": return Core.fmtNum(e.hours, 1) + " h sleep" +
+        (e.quality ? " · quality " + e.quality + "/5" : "");
+      case "steps": return Core.fmtNum(e.count) + " steps" +
+        (e.activity ? " · " + e.activity : "") +
+        (e.minutes ? " · " + Core.fmtNum(e.minutes) + " min" : "");
+      case "heart": return Core.fmtNum(e.bpm) + " bpm";
+      case "bp": return e.sys + "/" + e.dia + " mmHg" + (e.pulse ? " · pulse " + e.pulse : "");
+      case "glucose": return Core.fmtNum(e.mgdl) + " mg/dL · " + e.context;
+      case "mood": return MOODS[e.score] + " " + MOOD_LABELS[e.score] + " (" + e.score + "/5)";
+      case "medtaken": return e.name + (e.dose ? " · " + e.dose : "") +
+        (e.slot ? " · " + e.slot + " slot" : "");
+      default: return e.type;
+    }
+  }
+
+  /* ---------- navigation (history-backed so Android back works) ---------- */
+  const TITLES = { today: "HealthForge", log: "Health log", trends: "Trends",
+    calendar: "Calendar", more: "More" };
+  function showTab(next, push) {
+    cancelChart();
+    tab = next;
+    for (const name of Object.keys(TITLES)) {
+      $("#view-" + name).hidden = name !== next;
+    }
+    $$("#tabbar .tab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === next);
+      if (b.dataset.tab === next) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
+    $("#viewTitle").innerHTML = next === "today"
+      ? "Health<em>Forge</em>" : esc(TITLES[next]);
+    $("#backBtn").hidden = next === "today";
+    render();
+    $("#main").scrollTop = 0;
+    window.scrollTo(0, 0);
+    if (push !== false && location.hash !== "#" + next) {
+      history.pushState({ tab: next }, "", "#" + next);
+    }
+  }
+  window.addEventListener("popstate", () => {
+    if ($("#drawer").classList.contains("open")) { closeDrawer(false); return; }
+    if (!$("#sheet").hidden) { closeSheet(false); return; }
+    const name = (location.hash || "#today").slice(1);
+    showTab(TITLES[name] ? name : "today", false);
+  });
+  $("#backBtn").addEventListener("click", () => history.back());
+  $(".skip").addEventListener("click", (ev) => {
+    ev.preventDefault(); $("#main").focus({ preventScroll: true });
+  });
+  $$("#tabbar .tab").forEach((b) =>
+    b.addEventListener("click", () => showTab(b.dataset.tab)));
+  $("#quickAddBtn").addEventListener("click", () => openAddPicker());
+  /* ---------- hamburger drawer ---------- */
+  const DRAWER_ITEMS = [
+    ["today", "♥", "Today", "Dashboard and goal rings"],
+    ["log", "☰", "Health log", "All entries, newest first"],
+    ["trends", "↗", "Trends", "Animated charts and statistics"],
+    ["calendar", "▦", "Calendar", "History by day"],
+    ["meds", "💊", "Medications", "Schedule and taken tracking"],
+    ["goals", "🎯", "Goals & profile", "Height, water, steps, sleep"],
+    ["settings", "⚙️", "Settings", "Units, motion, notifications"],
+    ["backup", "🗄️", "Backup & data", "Export, import, erase"],
+    ["guide", "?", "User guide", "Complete guide"],
+    ["about", "◆", "About & Pro", "FORGE by A.R.J"]
+  ];
+  function renderDrawer() {
+    $("#drawerNav").innerHTML = DRAWER_ITEMS.map(([id, ico, title, sub]) => `
+      <button type="button" class="drawer-item ${tab === id ? "active" : ""}" data-drawer="${id}">
+        <span class="m-ico" aria-hidden="true">${ico}</span>
+        <span>${title}<small>${sub}</small></span></button>`).join("");
+    $$("[data-drawer]", $("#drawerNav")).forEach((b) => b.addEventListener("click", () => {
+      const id = b.dataset.drawer;
+      closeDrawer(false);
+      if (TITLES[id]) showTab(id);
+      else ({ meds: openMeds, goals: openGoals, settings: openSettings,
+              backup: openBackup, guide: openGuide, about: openAbout })[id]();
+    }));
+  }
+  function openDrawer() {
+    renderDrawer();
+    $("#drawerScrim").hidden = false;
+    const drawer = $("#drawer");
+    drawer.classList.add("open");
+    drawer.setAttribute("aria-hidden", "false");
+    $("#menuBtn").setAttribute("aria-expanded", "true");
+    history.pushState({ drawer: true }, "", location.hash || "#today");
+    $("#drawerClose").focus({ preventScroll: true });
+  }
+  function closeDrawer(pop) {
+    const drawer = $("#drawer");
+    if (!drawer.classList.contains("open")) return;
+    if (drawer.contains(document.activeElement)) {
+      $("#menuBtn").focus({ preventScroll: true });
+    }
+    drawer.classList.remove("open");
+    drawer.setAttribute("aria-hidden", "true");
+    $("#drawerScrim").hidden = true;
+    $("#menuBtn").setAttribute("aria-expanded", "false");
+    if (pop !== false && history.state && history.state.drawer) history.back();
+  }
+  $("#menuBtn").addEventListener("click", openDrawer);
+  $("#drawerClose").addEventListener("click", () => closeDrawer());
+  $("#drawerScrim").addEventListener("click", () => closeDrawer());
+
+
+  /* ---------- sheet ---------- */
+  let sheetReturnFocus = null;
+  function openSheet(title, html, opts) {
+    const replace = !!(opts && opts.replace) && !$("#sheet").hidden;
+    if (!replace) sheetReturnFocus = document.activeElement;
+    $("#sheetTitle").textContent = title;
+    $("#sheetBody").innerHTML = html;
+    $("#sheetScrim").hidden = false;
+    $("#sheet").hidden = false;
+    /* Replacing sheet content in place must not push a phantom history
+       entry per refresh, or Back accumulates dead steps. */
+    if (replace) history.replaceState({ sheet: title }, "", location.hash || "#today");
+    else history.pushState({ sheet: title }, "", location.hash || "#today");
+    const first = $("#sheetBody input, #sheetBody select, #sheetBody textarea, #sheetBody button");
+    if (first) setTimeout(() => first.focus({ preventScroll: true }), 60);
+  }
+  function closeSheet(pop) {
+    if ($("#sheet").hidden) return;
+    $("#sheet").hidden = true;
+    $("#sheetScrim").hidden = true;
+    $("#sheetBody").innerHTML = "";
+    if (pop !== false && history.state && history.state.sheet) history.back();
+    const back = sheetReturnFocus && sheetReturnFocus.isConnected
+      ? sheetReturnFocus : $("#quickAddBtn");
+    if (back && back.focus) back.focus({ preventScroll: true });
+  }
+  $("#sheetClose").addEventListener("click", () => closeSheet());
+  $("#sheetScrim").addEventListener("click", () => closeSheet());
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") { closeDrawer(); closeSheet(); return; }
+    if (ev.key !== "Tab") return;
+    /* Focus trap for the modal sheet / drawer: Tab must not escape to
+       the page behind them. */
+    const box = !$("#sheet").hidden ? $("#sheet")
+      : $("#drawer").classList.contains("open") ? $("#drawer") : null;
+    if (!box) return;
+    const focusable = $$("button, input, select, textarea, a[href]", box)
+      .filter((el) => !el.hidden && el.offsetParent !== null);
+    if (!focusable.length) return;
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (ev.shiftKey && (document.activeElement === first ||
+        !box.contains(document.activeElement))) {
+      ev.preventDefault(); last.focus({ preventScroll: true });
+    } else if (!ev.shiftKey && (document.activeElement === last ||
+        !box.contains(document.activeElement))) {
+      ev.preventDefault(); first.focus({ preventScroll: true });
+    }
+  });
+
+  /* ---------- render dispatch ---------- */
+  function render() {
+    applyMotion();
+    if (tab === "today") renderToday();
+    else if (tab === "log") renderLog();
+    else if (tab === "trends") renderTrends();
+    else if (tab === "calendar") renderCalendar();
+    else if (tab === "more") renderMore();
+  }
+  const emptyState = (icon, title, body, actionHtml) =>
+    `<div class="empty"><span class="e-ico" aria-hidden="true">${icon}</span>
+     <h2>${esc(title)}</h2><p>${esc(body)}</p>${actionHtml || ""}</div>`;
+
+  function ring(label, valueText, sub, progress, color) {
+    const r = 34, c = 2 * Math.PI * r;
+    const off = c * (1 - progress);
+    return `<div class="ring-card">
+      <div class="ring-wrap"><svg width="84" height="84" viewBox="0 0 84 84" aria-hidden="true">
+        <circle class="ring-track" cx="42" cy="42" r="${r}"></circle>
+        <circle class="ring-val" cx="42" cy="42" r="${r}" stroke="${color}"
+          stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${reducedMotion() ? off.toFixed(1) : c.toFixed(1)}"
+          data-ring-offset="${off.toFixed(1)}"></circle></svg>
+        <div class="ring-center">${esc(valueText)}</div></div>
+      <div class="ring-label">${esc(label)}</div><div class="ring-sub">${esc(sub)}</div></div>`;
+  }
+  function animateRings(root) {
+    if (reducedMotion()) return;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      $$("[data-ring-offset]", root).forEach((el) => {
+        el.style.strokeDashoffset = el.dataset.ringOffset;
+      });
+    }));
+  }
+
+  /* ---------- Today ---------- */
+  function renderToday() {
+    const now = Date.now();
+    const todayKey = Core.dateKey(now);
+    const totals = Core.dayTotals(state, todayKey);
+    const g = state.goals;
+    const weight = Core.latest(state, "weight");
+    const heart = Core.latest(state, "heart");
+    const bp = Core.latest(state, "bp");
+    const glucose = Core.latest(state, "glucose");
+    const moodToday = Core.entriesOnDay(state, todayKey)
+      .filter((e) => e.type === "mood").pop();
+    const bmiVal = weight ? Core.bmi(weight.kg, state.profile.heightCm) : null;
+    const schedule = Core.medSchedule(state, todayKey, now);
+    const dueCount = schedule.filter((s) => s.status === "due").length;
+    const hasData = state.entries.length > 0;
+    const streak = Core.streakDays(state, "water", todayKey);
+
+    const medHtml = schedule.length ? schedule.slice(0, 50).map((s) => `
+      <div class="list-row"><div class="grow">
+        <div class="title">💊 ${esc(s.name)}${s.dose ? " · " + esc(s.dose) : ""}</div>
+        <div class="muted small">${esc(s.slot)} · ${s.status === "taken" ? "Taken" :
+          s.status === "due" ? "Due now" : "Upcoming"}</div></div>
+        <span class="badge ${s.status === "due" ? "due" : s.status === "taken" ? "taken" : ""}">
+          ${s.status === "taken" ? "Taken" : s.status === "due" ? "Due" : esc(s.slot)}</span>
+        ${s.taken ? "" : `<button type="button" class="gold-btn" data-take="${esc(s.medId)}"
+          data-slot="${esc(s.slot)}">Mark taken</button>`}
+      </div>`).join("")
+      : `<p class="muted">No medication slots today. Add medications in More → Medications.</p>`;
+    const medMore = schedule.length > 50
+      ? `<p class="muted small">Showing the first 50 of ${schedule.length} slots today. ` +
+        `Open More → Medications for the full list.</p>` : "";
+
+    $("#view-today").innerHTML = `
+    <div class="card hero">
+      <div class="date-line">${esc(Core.fmtDate(now))}</div>
+      <h2>${hasData ? "Your health, at a glance." : "Welcome to HealthForge."}</h2>
+      <p class="muted hero-text">
+        ${hasData ? (streak > 1 ? `Water logged ${streak} days in a row. Keep it gentle and steady.`
+          : "Small logs, clear trends. Everything stays on this phone.")
+          : "Log water, weight, sleep, steps, and readings privately on this phone. No account, no cloud."}
+        ${dueCount ? `<strong class="due-text"> ${dueCount} medication slot${dueCount > 1 ? "s" : ""} due.</strong>` : ""}
+      </p>
+      <div class="rings">
+        ${ring("Water", Math.round(Core.goalProgress(totals.waterMl, g.waterMl) * 100) + "%",
+          fmtWater(totals.waterMl) + " of " + fmtWater(g.waterMl),
+          Core.goalProgress(totals.waterMl, g.waterMl), "#4db8e8")}
+        ${ring("Steps", Math.round(Core.goalProgress(totals.steps, g.steps) * 100) + "%",
+          Core.fmtNum(totals.steps) + " of " + Core.fmtNum(g.steps),
+          Core.goalProgress(totals.steps, g.steps), "#57c785")}
+        ${ring("Sleep", Math.round(Core.goalProgress(totals.sleepH, g.sleepH) * 100) + "%",
+          Core.fmtNum(totals.sleepH, 1) + " h of " + Core.fmtNum(g.sleepH, 1) + " h",
+          Core.goalProgress(totals.sleepH, g.sleepH), "#9a8cff")}
+      </div>
+      <div class="btn-row hero-actions">
+        <button type="button" class="ghost-btn" data-water="250">+ ${imperial() ? "8 fl oz" : "250 ml"} water</button>
+        <button type="button" class="ghost-btn" data-water="500">+ ${imperial() ? "16 fl oz" : "500 ml"} water</button>
+        <button type="button" class="primary-btn" data-add="steps">Log steps</button>
+      </div>
+    </div>
+
+    ${hasData ? "" : `<div class="card">${emptyState("♥", "No entries yet",
+      "Add your first reading, or load 30 days of labelled sample data to explore charts first.",
+      `<div class="btn-row"><button type="button" class="primary-btn" data-add="water">Add first entry</button>
+       <button type="button" class="gold-btn" id="sampleBtn">Load sample data</button></div>`)}
+      </div>`}
+
+    <div class="card"><h2>Quick add</h2>
+      <div class="quick-grid">
+        ${["water", "weight", "sleep", "steps", "heart", "bp", "glucose", "mood"].map((t) =>
+          `<button type="button" class="quick" data-add="${t}">
+             <span class="q-ico" aria-hidden="true">${TYPE_META[t].icon}</span>${esc(Core.TYPE_LABEL[t])}
+           </button>`).join("")}
+      </div>
+    </div>
+
+    <div class="grid2">
+      <button type="button" class="card metric" data-add="weight">
+        <div class="label">⚖️ Weight ${weight ? "· " + esc(Core.fmtDate(weight.ts)) : ""}</div>
+        <div class="big">${weight ? esc(fmtWeight(weight.kg)) : "—"}</div>
+        <div class="muted small">${bmiVal ? "BMI " + Core.fmtNum(bmiVal, 1) +
+          " (general range " + Core.bmiCategory(bmiVal) + ")" :
+          state.profile.heightCm ? "Log a weight to see BMI" : "Set height in More → Goals for BMI"}
+          ${g.weightKg && weight ? " · target " + esc(fmtWeight(g.weightKg)) : ""}</div>
+      </button>
+      <button type="button" class="card metric" data-add="heart">
+        <div class="label">♥ Heart rate ${heart ? "· " + esc(Core.fmtDate(heart.ts)) : ""}</div>
+        <div class="big">${heart ? Core.fmtNum(heart.bpm) + " <small>bpm</small>" : "—"}</div>
+        <div class="muted small">${heart ? "Tap to log a new reading" : "Tap to log your first reading"}</div>
+      </button>
+      <button type="button" class="card metric" data-add="bp">
+        <div class="label">🩺 Blood pressure ${bp ? "· " + esc(Core.fmtDate(bp.ts)) : ""}</div>
+        <div class="big">${bp ? bp.sys + "/" + bp.dia + " <small>mmHg</small>" : "—"}</div>
+        <div class="muted small">${bp && bp.pulse ? "Pulse " + bp.pulse + " bpm" : "Tap to log a reading"}</div>
+      </button>
+      <button type="button" class="card metric" data-add="glucose">
+        <div class="label">🩸 Glucose ${glucose ? "· " + esc(Core.fmtDate(glucose.ts)) : ""}</div>
+        <div class="big">${glucose ? Core.fmtNum(glucose.mgdl) + " <small>mg/dL</small>" : "—"}</div>
+        <div class="muted small">${glucose ? esc(glucose.context) : "Tap to log a reading"}</div>
+      </button>
+    </div>
+
+    <div class="card"><h2>How is your mood today?</h2>
+      <div class="mood-row">${[1, 2, 3, 4, 5].map((s) =>
+        `<button type="button" class="mood-btn ${moodToday && moodToday.score === s ? "picked" : ""}"
+           data-mood="${s}" aria-label="Mood ${MOOD_LABELS[s]}"
+           aria-pressed="${moodToday && moodToday.score === s ? "true" : "false"}">${MOODS[s]}<small>${MOOD_LABELS[s]}</small></button>`).join("")}
+      </div>
+      <p class="muted small">${moodToday ? "Logged today at " + esc(Core.fmtTime(moodToday.ts)) +
+        ". Tap again to update with a new entry." : "One tap logs it with the current time."}</p>
+    </div>
+
+    <div class="card"><h2>💊 Medications today</h2>${medHtml}${medMore}
+      <p class="muted small">Reminders show inside the app; background alarms are not guaranteed
+        by this shell. Keep a phone alarm for critical medication.</p>
+    </div>
+
+    <div class="disclaimer" role="note"><strong>Not medical advice.</strong> ${esc(Core.DISCLAIMER)}</div>`;
+
+    animateRings($("#view-today"));
+    bindCommon($("#view-today"));
+    const sample = $("#sampleBtn");
+    if (sample) sample.addEventListener("click", () => {
+      state = Core.sampleState(Date.now());
+      savedToast(save(), "Sample data loaded. Erase it any time in More → Backup & data.");
+      render();
+    });
+    $$("[data-water]", $("#view-today")).forEach((b) => b.addEventListener("click", () => {
+      const ok = addEntry({ type: "water", ts: Date.now(), ml: Number(b.dataset.water) });
+      savedToast(ok, "Water added: " + fmtWater(Number(b.dataset.water)) + " today " +
+        fmtWater(Core.dayTotals(state, todayKey).waterMl) + ".");
+    }));
+    $$("[data-mood]", $("#view-today")).forEach((b) => b.addEventListener("click", () => {
+      const ok = addEntry({ type: "mood", ts: Date.now(), score: Number(b.dataset.mood) });
+      savedToast(ok, "Mood logged: " + MOOD_LABELS[Number(b.dataset.mood)] + ".");
+    }));
+    $$("[data-take]", $("#view-today")).forEach((b) => b.addEventListener("click", () =>
+      markTaken(b.dataset.take, b.dataset.slot)));
+  }
+
+  /* Insert one already-validated entry without re-normalizing the whole
+     history (that cost ~60 ms per tap at the 20,000-entry cap). */
+  function insertEntry(e) {
+    const last = state.entries[state.entries.length - 1];
+    state.entries.push(e);
+    if (last && e.ts < last.ts) state.entries.sort((a, b) => a.ts - b.ts);
+    let droppedOldest = 0;
+    if (state.entries.length > Core.LIMITS.entries) {
+      droppedOldest = state.entries.length - Core.LIMITS.entries;
+      state.entries = state.entries.slice(-Core.LIMITS.entries);
+    }
+    return droppedOldest;
+  }
+  function addEntry(raw) {
+    const e = Core.normalizeEntry(raw);
+    if (!e) return false;
+    insertEntry(e);
+    const ok = save();
+    render();
+    return ok;
+  }
+  function markTaken(medId, slot) {
+    const med = state.medications.find((m) => m.id === medId);
+    if (!med) return;
+    const ok = addEntry({ type: "medtaken", ts: Date.now(), medId, name: med.name,
+      dose: med.dose, slot });
+    savedToast(ok, med.name + " marked taken.");
+  }
+  function bindCommon(root) {
+    $$("[data-add]", root).forEach((b) =>
+      b.addEventListener("click", () => openAddForm(b.dataset.add)));
+  }
+
+  /* ---------- Log ---------- */
+  function renderLog() {
+    const filters = ["all", ...Core.TYPES];
+    const list = [...state.entries].reverse()
+      .filter((e) => logFilter === "all" || e.type === logFilter);
+    const shown = list.slice(0, logLimit);
+    let lastDay = "";
+    const rows = shown.map((e) => {
+      const day = Core.fmtDate(e.ts);
+      const head = day !== lastDay ? `<h3>${esc(day)}</h3>` : "";
+      lastDay = day;
+      return head + `<div class="list-row">
+        <span aria-hidden="true" class="row-ico">${TYPE_META[e.type].icon}</span>
+        <div class="grow"><div class="title">${esc(entrySummary(e))}</div>
+          <div class="muted small">${esc(Core.TYPE_LABEL[e.type])} · ${esc(Core.fmtTime(e.ts))}
+          ${e.note ? " · " + esc(e.note) : ""}</div></div>
+        <button type="button" class="ghost-btn" data-del="${esc(e.id)}"
+          aria-label="Delete ${esc(Core.TYPE_LABEL[e.type])} entry">Delete</button></div>`;
+    }).join("");
+    $("#view-log").innerHTML = `
+      <div class="card"><h2>Health log</h2>
+        <p class="muted small">${Core.fmtNum(state.entries.length)} entries stored only on this phone.
+          ${list.length > shown.length ? "Showing the newest " + Core.fmtNum(shown.length) +
+            " of " + Core.fmtNum(list.length) + "." : ""}</p>
+        <div class="chips">${filters.map((f) =>
+          `<button type="button" class="chip ${logFilter === f ? "active" : ""}" data-filter="${f}">
+             ${f === "all" ? "All" : esc(Core.TYPE_LABEL[f])}</button>`).join("")}</div>
+        ${list.length ? rows : emptyState("☰", "Nothing here yet",
+          logFilter === "all" ? "Your entries will appear here, newest first."
+            : "No " + Core.TYPE_LABEL[logFilter] + " entries yet.",
+          `<button type="button" class="primary-btn" data-add="${logFilter === "all" ? "water" : logFilter}">Add entry</button>`)}
+        ${list.length > shown.length ? `<div class="btn-row">
+          <button type="button" class="ghost-btn" id="logMore">Show more entries
+            (${Core.fmtNum(list.length - shown.length)} older)</button></div>` : ""}
+      </div>
+      <div class="disclaimer" role="note"><strong>Not medical advice.</strong> ${esc(Core.DISCLAIMER)}</div>`;
+    $$("[data-filter]", $("#view-log")).forEach((b) => b.addEventListener("click", () => {
+      logFilter = b.dataset.filter; logLimit = 150; renderLog();
+    }));
+    const logMore = $("#logMore");
+    if (logMore) logMore.addEventListener("click", () => {
+      logLimit += 300; renderLog();
+    });
+    $$("[data-del]", $("#view-log")).forEach((b) => b.addEventListener("click", () => {
+      if (!confirm("Delete this entry? This cannot be undone.")) return;
+      state.entries = state.entries.filter((e) => e.id !== b.dataset.del);
+      savedToast(save(), "Entry deleted."); renderLog();
+    }));
+    bindCommon($("#view-log"));
+  }
+
+  /* ---------- Trends + animated canvas chart ---------- */
+  const TREND_META = {
+    weight: { label: "Weight", unit: () => imperial() ? "lb" : "kg",
+      convert: (v) => imperial() ? Core.kgToLb(v) : v, digits: 1, bar: false },
+    water: { label: "Water / day", unit: () => imperial() ? "fl oz" : "ml",
+      convert: (v) => imperial() ? Core.mlToOz(v) : v, digits: 0, bar: true },
+    sleep: { label: "Sleep / day", unit: () => "h", convert: (v) => v, digits: 1, bar: true },
+    steps: { label: "Steps / day", unit: () => "steps", convert: (v) => v, digits: 0, bar: true },
+    heart: { label: "Heart rate", unit: () => "bpm", convert: (v) => v, digits: 0, bar: false },
+    bp: { label: "Systolic BP", unit: () => "mmHg", convert: (v) => v, digits: 0, bar: false },
+    glucose: { label: "Glucose", unit: () => "mg/dL", convert: (v) => v, digits: 0, bar: false },
+    mood: { label: "Mood", unit: () => "/5", convert: (v) => v, digits: 1, bar: true }
+  };
+  function cancelChart() {
+    if (chartAnim) { cancelAnimationFrame(chartAnim); chartAnim = 0; }
+  }
+  function drawChart(canvas, series, meta, progress) {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    if (canvas.width !== w * dpr) { canvas.width = w * dpr; canvas.height = h * dpr; }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const pad = { l: 46, r: 12, t: 16, b: 30 };
+    const iw = w - pad.l - pad.r, ih = h - pad.t - pad.b;
+    const vals = series.filter((p) => p.value != null).map((p) => meta.convert(p.value));
+    if (!vals.length) return;
+    let min = vals[0], max = vals[0];
+    for (const v of vals) { if (v < min) min = v; if (v > max) max = v; }
+    if (meta.bar) min = Math.min(0, min);
+    const span = (max - min) || 1;
+    if (!meta.bar) min -= span * 0.12;
+    max += span * 0.12;
+    const X = (i) => pad.l + (series.length === 1 ? iw / 2 : (i / (series.length - 1)) * iw);
+    const Y = (v) => pad.t + ih - ((v - min) / (max - min)) * ih;
+    ctx.strokeStyle = "#2b2b3a"; ctx.fillStyle = "#b8b2a4";
+    ctx.font = "11px system-ui"; ctx.lineWidth = 1;
+    for (let i = 0; i <= 3; i++) {
+      const v = min + ((max - min) * i) / 3, y = Y(v);
+      ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
+      ctx.textAlign = "right";
+      ctx.fillText(Core.fmtNum(v, meta.digits), pad.l - 6, y + 4);
+    }
+    ctx.textAlign = "center";
+    const labelEvery = Math.ceil(series.length / 5);
+    series.forEach((p, i) => {
+      if (i % labelEvery === 0 || i === series.length - 1) {
+        const d = new Date(p.ts);
+        ctx.textAlign = i === series.length - 1 ? "right" : i === 0 ? "left" : "center";
+        ctx.fillText(new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(d),
+          X(i), h - 10);
+      }
+    });
+    const color = TYPE_META[trendMetric].color;
+    const shown = Math.max(1, Math.floor(series.length * progress));
+    if (meta.bar) {
+      const bw = Math.max(3, (iw / series.length) * 0.62);
+      series.slice(0, shown).forEach((p, i) => {
+        if (p.value == null) return;
+        const v = meta.convert(p.value);
+        const grad = ctx.createLinearGradient(0, Y(v), 0, pad.t + ih);
+        grad.addColorStop(0, color); grad.addColorStop(1, "#c99327");
+        ctx.fillStyle = grad;
+        const bh = Math.max(2, (pad.t + ih - Y(v)) * progress);
+        ctx.beginPath();
+        ctx.roundRect(X(i) - bw / 2, pad.t + ih - bh, bw, bh, 4);
+        ctx.fill();
+      });
+    } else {
+      const pts = series.slice(0, shown)
+        .map((p, i) => (p.value == null ? null : { x: X(i), y: Y(meta.convert(p.value)) }))
+        .filter(Boolean);
+      if (pts.length > 1) {
+        const grad = ctx.createLinearGradient(0, pad.t, 0, pad.t + ih);
+        grad.addColorStop(0, color + "55"); grad.addColorStop(1, color + "00");
+        ctx.beginPath();
+        pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+        ctx.lineTo(pts[pts.length - 1].x, pad.t + ih);
+        ctx.lineTo(pts[0].x, pad.t + ih);
+        ctx.closePath(); ctx.fillStyle = grad; ctx.fill();
+        ctx.beginPath();
+        pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+        ctx.strokeStyle = color; ctx.lineWidth = 3; ctx.lineJoin = "round"; ctx.stroke();
+      }
+      pts.forEach((p) => {
+        ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+        ctx.fillStyle = "#f2c14e"; ctx.fill();
+        ctx.strokeStyle = "#0b0b0f"; ctx.lineWidth = 2; ctx.stroke();
+      });
+    }
+  }
+  function renderTrends() {
+    const meta = TREND_META[trendMetric];
+    const series = Core.dailySeries(state, trendMetric, trendDays, Core.dateKey(Date.now()));
+    const stats = Core.trendStats(series);
+    const conv = (v) => v == null ? "—" : Core.fmtNum(meta.convert(v), meta.digits);
+    $("#view-trends").innerHTML = `
+      <div class="card"><h2>Trends</h2>
+        <p class="muted small">Daily ${meta.bar ? "totals" : "last reading of the day"}.
+          Charts are for personal tracking, not diagnosis.</p>
+        <div class="chips">${Object.keys(TREND_META).map((m) =>
+          `<button type="button" class="chip ${trendMetric === m ? "active" : ""}" data-metric="${m}">
+             ${TYPE_META[m].icon} ${esc(TREND_META[m].label)}</button>`).join("")}</div>
+        <div class="chips">${[7, 30, 90].map((d) =>
+          `<button type="button" class="chip red ${trendDays === d ? "active" : ""}" data-days="${d}">
+             ${d} days</button>`).join("")}</div>
+        ${stats.n ? `<canvas class="chart" id="trendChart" role="img"
+            aria-label="${esc(meta.label)} chart, ${stats.n} days with data, average ${conv(stats.avg)} ${esc(meta.unit())}"></canvas>
+          <div class="stat-grid">
+            <div class="stat"><div class="v">${conv(stats.avg)}</div><div class="k">Average ${esc(meta.unit())}</div></div>
+            <div class="stat"><div class="v">${conv(stats.min)} – ${conv(stats.max)}</div><div class="k">Range</div></div>
+            <div class="stat"><div class="v">${stats.change == null ? "—" :
+              (stats.change > 0 ? "+" : "") + conv(stats.change)}</div><div class="k">Change</div></div>
+            <div class="stat"><div class="v">${stats.n}</div><div class="k">Days logged</div></div>
+          </div>
+          <p class="muted small">${stats.slopePerDay == null ? "" :
+            "Trend slope: " + (stats.slopePerDay > 0 ? "+" : "") +
+            Core.fmtNum(meta.convert(stats.slopePerDay), 2) + " " + esc(meta.unit()) +
+            " per day (least-squares fit over logged days)."}</p>`
+        : emptyState("↗", "No " + meta.label + " data yet",
+            "Log a few days of " + meta.label.toLowerCase() + " and your chart will appear here.",
+            `<button type="button" class="primary-btn" data-add="${trendMetric}">Add ${esc(meta.label)}</button>`)}
+      </div>
+      <div class="disclaimer" role="note"><strong>Not medical advice.</strong> ${esc(Core.DISCLAIMER)}</div>`;
+    $$("[data-metric]", $("#view-trends")).forEach((b) => b.addEventListener("click", () => {
+      trendMetric = b.dataset.metric; renderTrends();
+    }));
+    $$("[data-days]", $("#view-trends")).forEach((b) => b.addEventListener("click", () => {
+      trendDays = Number(b.dataset.days); renderTrends();
+    }));
+    bindCommon($("#view-trends"));
+    const canvas = $("#trendChart");
+    if (canvas && stats.n) {
+      cancelChart();
+      if (reducedMotion()) { drawChart(canvas, series, meta, 1); return; }
+      const start = performance.now(), dur = 850;
+      const step = (t) => {
+        const p = Math.min(1, (t - start) / dur);
+        drawChart(canvas, series, meta, 1 - Math.pow(1 - p, 3));
+        chartAnim = p < 1 ? requestAnimationFrame(step) : 0;
+      };
+      chartAnim = requestAnimationFrame(step);
+    }
+  }
+
+  /* ---------- Calendar ---------- */
+  function renderCalendar() {
+    const { y, m } = calCursor;
+    const cells = Core.calendarMatrix(y, m);
+    const byDay = Core.entryTypesByDay(state);
+    const todayKey = Core.dateKey(Date.now());
+    const dayAll = Core.entriesOnDay(state, calSelected).slice().reverse();
+    const dayEntries = dayAll.slice(0, 150);
+    $("#view-calendar").innerHTML = `
+      <div class="card">
+        <div class="cal-head">
+          <button type="button" class="icon-btn" id="calPrev" aria-label="Previous month">‹</button>
+          <h2>${esc(Core.fmtMonth(y, m))}</h2>
+          <button type="button" class="icon-btn" id="calNext" aria-label="Next month">›</button>
+        </div>
+        <div class="cal-grid" role="grid" aria-label="History calendar">
+          ${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) =>
+            `<div class="cal-dow">${d}</div>`).join("")}
+          ${cells.map((c) => c == null ? `<div class="cal-day blank"></div>` : `
+            <button type="button" class="cal-day ${c.key === todayKey ? "today" : ""}
+              ${c.key === calSelected ? "selected" : ""}" data-day="${c.key}"
+              aria-label="${esc(Core.fmtDate(Core.keyToTs(c.key)))}${byDay.has(c.key) ?
+                ", " + byDay.get(c.key).size + " kinds of entries" : ", no entries"}">
+              ${c.day}<span class="dots">${[...(byDay.get(c.key) || [])].slice(0, 6).map((t) =>
+                `<span class="dot dot-${t}"></span>`).join("")}</span>
+            </button>`).join("")}
+        </div>
+        <p class="muted small">Dots show kinds of entries: ${Object.keys(TYPE_META).map((t) =>
+          `<span class="dot dot-inline dot-${t}"></span> ${esc(Core.TYPE_LABEL[t])}`).join(" · ")}</p>
+      </div>
+      <div class="card"><h2>${esc(Core.fmtDate(Core.keyToTs(calSelected)))}</h2>
+        ${dayEntries.length ? dayEntries.map((e) => `
+          <div class="list-row"><span aria-hidden="true" class="row-ico">${TYPE_META[e.type].icon}</span>
+            <div class="grow"><div class="title">${esc(entrySummary(e))}</div>
+            <div class="muted small">${esc(Core.TYPE_LABEL[e.type])} · ${esc(Core.fmtTime(e.ts))}
+            ${e.note ? " · " + esc(e.note) : ""}</div></div></div>`).join("")
+          : emptyState("▦", "No entries this day", "Tap + to add a reading for today, or pick another day.")}
+        ${dayAll.length > dayEntries.length ? `<p class="muted small">Showing the newest
+          ${Core.fmtNum(dayEntries.length)} of ${Core.fmtNum(dayAll.length)} entries this day.
+          Use the Log tab to see and delete older entries.</p>` : ""}
+      </div>`;
+    $("#calPrev").addEventListener("click", () => {
+      calCursor = m === 0 ? { y: y - 1, m: 11 } : { y, m: m - 1 }; renderCalendar();
+    });
+    $("#calNext").addEventListener("click", () => {
+      calCursor = m === 11 ? { y: y + 1, m: 0 } : { y, m: m + 1 }; renderCalendar();
+    });
+    $$("[data-day]", $("#view-calendar")).forEach((b) => b.addEventListener("click", () => {
+      calSelected = b.dataset.day; renderCalendar();
+    }));
+  }
+
+  /* ---------- More ---------- */
+  function renderMore() {
+    const due = Core.medSchedule(state, Core.dateKey(Date.now()), Date.now())
+      .filter((s) => s.status === "due").length;
+    $("#view-more").innerHTML = `
+      <div class="card"><h2>More</h2>
+        ${[
+          ["meds", "💊", "Medications", state.medications.filter((m) => m.active).length +
+            " active" + (due ? " · " + due + " slot(s) due now" : "")],
+          ["goals", "🎯", "Goals & profile", "Height " + fmtHeight(state.profile.heightCm) +
+            " · water " + fmtWater(state.goals.waterMl) + " · " +
+            Core.fmtNum(state.goals.steps) + " steps · " +
+            Core.fmtNum(state.goals.sleepH, 1) + " h sleep"],
+          ["settings", "⚙️", "Settings", (imperial() ? "Imperial" : "Metric") + " units · " +
+            (state.settings.reducedMotion ? "reduced motion on" : "animations on")],
+          ["backup", "🗄️", "Backup & data", Core.fmtNum(state.entries.length) +
+            " entries · local-only · export / import / erase"],
+          ["guide", "?", "User guide", "Complete guide, also in GUIDE.md in the project"],
+          ["about", "◆", "About & Pro", "FORGE by A.R.J · free features · sponsor path"]
+        ].map(([id, ico, title, sub]) => `
+          <button type="button" class="menu-item" data-more="${id}">
+            <span class="m-ico" aria-hidden="true">${ico}</span>
+            <span class="grow">${title}<small>${esc(sub)}</small></span><span aria-hidden="true">›</span>
+          </button>`).join("")}
+      </div>
+      <div class="disclaimer" role="note"><strong>Privacy first.</strong>
+        HealthForge has no account, no cloud, and no internet permission. Your health log
+        never leaves this phone unless you export a backup yourself.</div>
+      <div class="disclaimer" role="note"><strong>Not medical advice.</strong> ${esc(Core.DISCLAIMER)}</div>`;
+    $$("[data-more]", $("#view-more")).forEach((b) => b.addEventListener("click", () => {
+      ({ meds: openMeds, goals: openGoals, settings: openSettings,
+         backup: openBackup, guide: openGuide, about: openAbout })[b.dataset.more]();
+    }));
+  }
+
+  /* ---------- Add-entry forms ---------- */
+  function openAddPicker() {
+    openSheet("Add a health entry", `
+      <div class="quick-grid">${["water", "weight", "sleep", "steps", "heart", "bp", "glucose", "mood"]
+        .map((t) => `<button type="button" class="quick" data-add="${t}">
+          <span class="q-ico" aria-hidden="true">${TYPE_META[t].icon}</span>${esc(Core.TYPE_LABEL[t])}
+        </button>`).join("")}</div>
+      <p class="muted small">Medication slots are marked taken from Today or More → Medications.</p>`);
+    bindCommon($("#sheetBody"));
+  }
+  const numInput = (id, label, hint, step, value) => `
+    <label class="field">${esc(label)}<span class="hint">${esc(hint)}</span>
+      <input id="${id}" lang="en" dir="ltr" inputmode="decimal" autocomplete="off"
+        step="${step || "any"}" value="${value == null ? "" : esc(value)}"></label>`;
+  function dateTimeFields() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, "0");
+    const local = d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) +
+      "T" + p(d.getHours()) + ":" + p(d.getMinutes());
+    return `<label class="field">Date and time
+        <span class="hint">Defaults to now. English date format.</span>
+        <input id="fWhen" type="datetime-local" lang="en" dir="ltr" value="${local}"></label>
+      <label class="field">Note (optional)
+        <input id="fNote" lang="en" dir="ltr" maxlength="500" autocomplete="off"
+          placeholder="For example: after a walk"></label>`;
+  }
+  const FIELDS = {
+    water: () => numInput("fMl", imperial() ? "Water (fl oz)" : "Water (ml)",
+      imperial() ? "1 to 169 fl oz. A glass is about 8 fl oz." : "1 to 5000 ml. A glass is about 250 ml."),
+    weight: () => numInput("fKg", imperial() ? "Weight (lb)" : "Weight (kg)",
+      (imperial() ? "44 to 882 lb." : "20 to 400 kg.") +
+      (state.profile.heightCm ? " BMI uses height " + fmtHeight(state.profile.heightCm) + "."
+        : " Set height in More → Goals to see BMI.")),
+    sleep: () => numInput("fHours", "Hours slept", "0.1 to 24 hours, for example 7.5.") +
+      `<label class="field">Quality (optional)<select id="fQuality" lang="en">
+        <option value="">Not rated</option>${[1, 2, 3, 4, 5].map((q) =>
+          `<option value="${q}">${q} / 5</option>`).join("")}</select></label>`,
+    steps: () => numInput("fCount", "Steps", "0 to 200,000. Manual count; no sensor access.", "1") +
+      `<div class="form-grid">${numInput("fMinutes", "Active minutes (optional)", "0 to 1440.", "1")}
+        <label class="field">Activity (optional)
+          <input id="fActivity" lang="en" dir="ltr" maxlength="60" placeholder="Walk, run, cycle…"></label></div>`,
+    heart: () => numInput("fBpm", "Heart rate (bpm)", "25 to 240 beats per minute.", "1"),
+    bp: () => `<div class="form-grid">
+        ${numInput("fSys", "Systolic (mmHg)", "50 to 300, the top number.", "1")}
+        ${numInput("fDia", "Diastolic (mmHg)", "30 to 200, lower than systolic.", "1")}</div>` +
+        numInput("fPulse", "Pulse (optional, bpm)", "25 to 240.", "1"),
+    glucose: () => numInput("fMgdl", "Glucose (mg/dL)", "20 to 900 mg/dL.", "1") +
+      `<label class="field">Context<select id="fContext" lang="en">
+        ${["fasting", "before meal", "after meal", "bedtime", "other"].map((c) =>
+          `<option value="${c}">${c}</option>`).join("")}</select></label>`,
+    mood: () => `<div class="mood-row" id="fMoodRow">${[1, 2, 3, 4, 5].map((s) =>
+        `<button type="button" class="mood-btn" data-score="${s}" aria-pressed="false"
+           aria-label="Mood ${MOOD_LABELS[s]}">${MOODS[s]}<small>${MOOD_LABELS[s]}</small></button>`).join("")}
+      </div><p class="muted small" id="fMoodHint">Choose a mood, then save.</p>`
+  };
+  function readForm(type) {
+    const v = (id) => { const el = $(id); return el ? Core.normalizeDigits(el.value).trim() : ""; };
+    const when = v("#fWhen");
+    const ts = when ? new Date(when).getTime() : Date.now();
+    if (!Number.isFinite(ts)) return { error: "That date and time is not valid." };
+    const base = { type, ts, note: v("#fNote") };
+    const num = (id) => { const s = v(id); return s === "" ? null : Number(s); };
+    switch (type) {
+      case "water": { const n = num("#fMl");
+        return { entry: { ...base, ml: n == null ? null : imperial() ? Core.ozToMl(n) : n } }; }
+      case "weight": { const n = num("#fKg");
+        return { entry: { ...base, kg: n == null ? null : imperial() ? Core.lbToKg(n) : n } }; }
+      case "sleep": return { entry: { ...base, hours: num("#fHours"),
+        quality: num("#fQuality") } };
+      case "steps": return { entry: { ...base, count: num("#fCount"),
+        minutes: num("#fMinutes"), activity: v("#fActivity") } };
+      case "heart": return { entry: { ...base, bpm: num("#fBpm") } };
+      case "bp": return { entry: { ...base, sys: num("#fSys"), dia: num("#fDia"),
+        pulse: num("#fPulse") } };
+      case "glucose": return { entry: { ...base, mgdl: num("#fMgdl"),
+        context: v("#fContext") } };
+      case "mood": { const picked = $("#fMoodRow .picked");
+        return { entry: { ...base, score: picked ? Number(picked.dataset.score) : null } }; }
+      default: return { error: "Unknown entry type." };
+    }
+  }
+  function openAddForm(type) {
+    if (!FIELDS[type]) return openAddPicker();
+    const replacing = !$("#sheet").hidden;
+    openSheet("Add " + Core.TYPE_LABEL[type].toLowerCase(), `
+      <div id="formError"></div>
+      <form id="addForm" autocomplete="off" novalidate>
+        ${FIELDS[type]()}${dateTimeFields()}
+        <div class="btn-row">
+          <button type="button" class="ghost-btn" id="formCancel">Cancel</button>
+          <button type="submit" class="primary-btn">Save entry</button>
+        </div>
+      </form>
+      <p class="muted small">Stored only on this phone. ${esc(Core.DISCLAIMER)}</p>`,
+      { replace: replacing });
+    $$("#fMoodRow .mood-btn").forEach((b) => b.addEventListener("click", () => {
+      $$("#fMoodRow .mood-btn").forEach((x) => {
+        x.classList.toggle("picked", x === b);
+        x.setAttribute("aria-pressed", x === b ? "true" : "false");
+      });
+    }));
+    $("#formCancel").addEventListener("click", () => closeSheet());
+    $("#addForm").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const { entry, error } = readForm(type);
+      const normalized = !error && entry ? Core.normalizeEntry(entry) : null;
+      if (!normalized) {
+        $("#formError").innerHTML = `<div class="error-box" role="alert">
+          ${esc(error || "Please check the values and units shown under each field, then save again.")}</div>`;
+        return;
+      }
+      const droppedOldest = insertEntry(normalized);
+      const ok = save();
+      closeSheet();
+      render();
+      savedToast(ok, Core.TYPE_LABEL[type] + " saved: " + entrySummary(normalized) + "." +
+        (droppedOldest ? " The oldest entry was removed at the " +
+          Core.fmtNum(Core.LIMITS.entries) + "-entry limit." : ""));
+    });
+  }
+
+  /* ---------- Medications ---------- */
+  function openMeds(replace) {
+    const schedule = Core.medSchedule(state, Core.dateKey(Date.now()), Date.now());
+    openSheet("Medications", `
+      <h3>Today's slots</h3>
+      ${schedule.length ? schedule.slice(0, 100).map((s) => `
+        <div class="list-row"><div class="grow">
+          <div class="title">💊 ${esc(s.name)}${s.dose ? " · " + esc(s.dose) : ""}</div>
+          <div class="muted small">${esc(s.slot)} · ${s.status}</div></div>
+          ${s.taken ? `<span class="badge taken">Taken</span>` :
+            `<button type="button" class="gold-btn" data-take="${esc(s.medId)}"
+               data-slot="${esc(s.slot)}">Mark taken</button>`}
+        </div>`).join("")
+        : `<p class="muted">No active medication slots today.</p>`}
+      ${schedule.length > 100 ? `<p class="muted small">Showing the first 100 of
+        ${schedule.length} slots today.</p>` : ""}
+      <h3>Your medications</h3>
+      ${state.medications.length ? state.medications.map((m) => `
+        <div class="list-row"><div class="grow">
+          <div class="title">${esc(m.name)}${m.dose ? " · " + esc(m.dose) : ""}</div>
+          <div class="muted small">${m.times.length ? esc(m.times.join(", ")) : "No times"} ·
+            ${m.active ? "active" : "paused"}${m.note ? " · " + esc(m.note) : ""}</div></div>
+          <button type="button" class="ghost-btn" data-toggle-med="${esc(m.id)}">
+            ${m.active ? "Pause" : "Resume"}</button>
+          <button type="button" class="danger-btn" data-del-med="${esc(m.id)}">Delete</button>
+        </div>`).join("")
+        : emptyState("💊", "No medications yet", "Add one below with its daily times.")}
+      <h3>Add a medication</h3>
+      <div id="medError"></div>
+      <form id="medForm" autocomplete="off" novalidate>
+        <label class="field">Name<input id="mName" lang="en" dir="ltr" maxlength="80"
+          placeholder="For example: Vitamin D"></label>
+        <label class="field">Dose (optional)<input id="mDose" lang="en" dir="ltr" maxlength="60"
+          placeholder="For example: 1 tablet, 500 mg"></label>
+        <label class="field">Daily times<span class="hint">Comma-separated 24-hour times,
+          up to 8, for example 08:00, 20:00.</span>
+          <input id="mTimes" lang="en" dir="ltr" inputmode="numeric" placeholder="08:00, 20:00"></label>
+        <label class="field">Note (optional)<input id="mNote" lang="en" dir="ltr" maxlength="500"
+          placeholder="For example: with food"></label>
+        <button type="submit" class="primary-btn wide">Add medication</button>
+      </form>
+      <div class="disclaimer spaced" role="note"><strong>Reminder limits.</strong>
+        Reminders appear inside the app, and as notifications while the app is open if you enable
+        them in Settings. This shell cannot guarantee background alarms when the app is closed or
+        the phone restarts. Keep a phone alarm for critical medication and follow your
+        clinician's instructions.</div>`, { replace: !!replace });
+    $$("[data-take]", $("#sheetBody")).forEach((b) => b.addEventListener("click", () => {
+      markTaken(b.dataset.take, b.dataset.slot);
+      openMedsRefresh();
+    }));
+    $$("[data-toggle-med]", $("#sheetBody")).forEach((b) => b.addEventListener("click", () => {
+      const med = state.medications.find((m) => m.id === b.dataset.toggleMed);
+      if (med) { med.active = !med.active; savedToast(save(), med.name +
+        (med.active ? " resumed." : " paused.")); render(); openMedsRefresh(); }
+    }));
+    $$("[data-del-med]", $("#sheetBody")).forEach((b) => b.addEventListener("click", () => {
+      if (!confirm("Delete this medication? Past taken entries stay in your log.")) return;
+      state.medications = state.medications.filter((m) => m.id !== b.dataset.delMed);
+      savedToast(save(), "Medication deleted."); render(); openMedsRefresh();
+    }));
+    $("#medForm").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const times = Core.normalizeDigits($("#mTimes").value)
+        .split(/[,\s]+/).map((t) => t.trim()).filter(Boolean)
+        .map((t) => { const p = t.split(":"); return p.length === 2
+          ? p[0].padStart(2, "0") + ":" + p[1].padStart(2, "0") : t; });
+      const med = Core.normalizeMedication({ name: $("#mName").value,
+        dose: $("#mDose").value, times, note: $("#mNote").value, active: true });
+      if (!med || (times.length && med.times.length !== new Set(times).size)) {
+        $("#medError").innerHTML = `<div class="error-box" role="alert">
+          Please add a name and valid 24-hour times such as 08:00, 20:00.</div>`;
+        return;
+      }
+      if (state.medications.length >= Core.LIMITS.medications) {
+        $("#medError").innerHTML = `<div class="error-box" role="alert">
+          Medication list is full (${Core.LIMITS.medications}). Delete one first.</div>`;
+        return;
+      }
+      state.medications.push(med);
+      savedToast(save(), "Medication added: " + med.name + ".");
+      render(); openMedsRefresh();
+    });
+  }
+  /* Re-open sheet content in place: replace, never push, history state. */
+  function openMedsRefresh() {
+    const wasOpen = !$("#sheet").hidden;
+    openMeds(wasOpen);
+  }
+
+  /* ---------- Goals & profile ---------- */
+  function openGoals() {
+    const g = state.goals;
+    openSheet("Goals & profile", `
+      <div id="goalError"></div>
+      <form id="goalForm" autocomplete="off" novalidate>
+        ${numInput("gHeight", imperial() ? "Height (inches)" : "Height (cm)",
+          "Used only for BMI. " + (imperial() ? "31 to 102 in." : "80 to 260 cm.") +
+          " Leave empty to skip BMI.",
+          "any", state.profile.heightCm == null ? "" :
+            imperial() ? Math.round(Core.cmToIn(state.profile.heightCm) * 10) / 10
+                       : state.profile.heightCm)}
+        <div class="form-grid">
+          ${numInput("gWater", imperial() ? "Daily water goal (fl oz)" : "Daily water goal (ml)",
+            "A starting point, not a prescription.", "1",
+            imperial() ? Math.round(Core.mlToOz(g.waterMl)) : g.waterMl)}
+          ${numInput("gSteps", "Daily steps goal", "500 to 100,000.", "1", g.steps)}
+          ${numInput("gSleep", "Daily sleep goal (hours)", "3 to 16 hours.", "any", g.sleepH)}
+          ${numInput("gWeight", imperial() ? "Target weight (lb, optional)" : "Target weight (kg, optional)",
+            "Leave empty for no target.", "any",
+            g.weightKg == null ? "" : imperial()
+              ? Math.round(Core.kgToLb(g.weightKg) * 10) / 10 : g.weightKg)}
+        </div>
+        <div class="btn-row">
+          <button type="button" class="ghost-btn" id="goalCancel">Cancel</button>
+          <button type="submit" class="primary-btn">Save goals</button>
+        </div>
+      </form>
+      <p class="muted small">Defaults are general starting points. Adjust them with professional
+        guidance if you have a medical condition.</p>`);
+    $("#goalCancel").addEventListener("click", () => closeSheet());
+    $("#goalForm").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const num = (id) => { const s = Core.normalizeDigits($(id).value).trim();
+        return s === "" ? null : Number(s); };
+      const heightRaw = num("#gHeight");
+      const candidate = Core.normalizeState({ ...state,
+        profile: { heightCm: heightRaw == null ? null
+          : imperial() ? heightRaw * 2.54 : heightRaw },
+        goals: { waterMl: (() => { const n = num("#gWater");
+            return n == null ? g.waterMl : imperial() ? Core.ozToMl(n) : n; })(),
+          steps: num("#gSteps") ?? g.steps, sleepH: num("#gSleep") ?? g.sleepH,
+          weightKg: (() => { const n = num("#gWeight");
+            return n == null ? null : imperial() ? Core.lbToKg(n) : n; })() } });
+      const badHeight = heightRaw != null && candidate.profile.heightCm == null;
+      const badWeight = num("#gWeight") != null && candidate.goals.weightKg == null;
+      /* Reject out-of-range goals instead of silently clamping them. */
+      const waterRaw = num("#gWater"), stepsRaw = num("#gSteps"), sleepRaw = num("#gSleep");
+      const waterMl = waterRaw == null ? null : imperial() ? Core.ozToMl(waterRaw) : waterRaw;
+      const badGoals = (waterMl != null && (waterMl < 250 || waterMl > 10000)) ||
+        (stepsRaw != null && (stepsRaw < 500 || stepsRaw > 100000)) ||
+        (sleepRaw != null && (sleepRaw < 3 || sleepRaw > 16));
+      if (badHeight || badWeight || badGoals) {
+        $("#goalError").innerHTML = `<div class="error-box" role="alert">
+          Please check the ranges: water ${imperial() ? "8 to 338 fl oz" : "250 to 10,000 ml"},
+          steps 500 to 100,000, sleep 3 to 16 hours, plus height and target weight.</div>`;
+        return;
+      }
+      state = candidate;
+      savedToast(save(), "Goals saved."); closeSheet(); render();
+    });
+  }
+
+  /* ---------- Settings ---------- */
+  function openSettings() {
+    const s = state.settings;
+    openSheet("Settings", `
+      <label class="field">Units<select id="sUnits" lang="en">
+        <option value="metric" ${s.units === "metric" ? "selected" : ""}>Metric (kg, ml, cm)</option>
+        <option value="imperial" ${s.units === "imperial" ? "selected" : ""}>Imperial (lb, fl oz, in)</option>
+      </select><span class="hint">Stored data always uses metric internally; this only changes display and entry.</span></label>
+      <div class="switch-row"><div class="grow">Reduced motion
+        <small>Turn off animations and chart motion.</small></div>
+        <input type="checkbox" id="sMotion" ${s.reducedMotion ? "checked" : ""}
+          aria-label="Reduced motion"></div>
+      <div class="switch-row"><div class="grow">Medication notifications
+        <small>Notify while the app is open when a slot becomes due, where the system allows.
+        Background alarms are not guaranteed.</small></div>
+        <input type="checkbox" id="sNotify" ${s.notify ? "checked" : ""}
+          aria-label="Medication notifications"></div>
+      <p class="muted small" id="notifyStatus"></p>
+      <div class="btn-row"><button type="button" class="primary-btn" id="sSave">Save settings</button></div>`);
+    $("#sSave").addEventListener("click", async () => {
+      state.settings.units = $("#sUnits").value === "imperial" ? "imperial" : "metric";
+      state.settings.reducedMotion = $("#sMotion").checked;
+      state.settings.notify = $("#sNotify").checked;
+      const native = window.HealthForgeNative;
+      if (state.settings.notify && native && native.requestNotifications) {
+        try { native.requestNotifications(); } catch { /* status stays honest */ }
+      } else if (state.settings.notify && "Notification" in window &&
+          Notification.permission === "default") {
+        try { await Notification.requestPermission(); } catch { /* honest status below */ }
+      }
+      const ok = save();
+      applyMotion(); closeSheet(); render(); startReminders();
+      const canNotify = !!(native && native.notify) ||
+        ("Notification" in window && Notification.permission === "granted");
+      savedToast(ok, "Settings saved." + (state.settings.notify && !canNotify
+        ? " System notifications are unavailable or not permitted; in-app reminders still work."
+        : ""));
+    });
+  }
+
+  /* ---------- Backup & data ---------- */
+  function openBackup() {
+    openSheet("Backup & data", `
+      <p>Your data is stored only in this app on this phone.
+        ${Core.fmtNum(state.entries.length)} entries and
+        ${Core.fmtNum(state.medications.length)} medications.</p>
+      <div class="btn-row">
+        <button type="button" class="gold-btn" id="exportBtn">Export backup (JSON)</button>
+        <button type="button" class="ghost-btn" id="importBtn">Import backup</button>
+      </div>
+      <p class="muted small">The backup contains your health log in readable JSON. Keep it
+        somewhere private. Import replaces all current data after confirmation; invalid
+        entries are dropped and files over 8 MB are refused.</p>
+      <h3>Sample data</h3>
+      <div class="btn-row"><button type="button" class="ghost-btn" id="sampleBtn2">
+        Replace with 30 days of sample data</button></div>
+      <h3>Danger zone</h3>
+      <div class="btn-row"><button type="button" class="danger-btn" id="eraseBtn">
+        Erase all data on this phone</button></div>
+      <p class="muted small">Erasing cannot be undone. Export a backup first if you may want
+        this log later.</p>`);
+    $("#exportBtn").addEventListener("click", () => {
+      const name = "healthforge-backup-" + Core.dateKey(Date.now()) + ".json";
+      const text = Core.exportBackup(state);
+      const native = window.HealthForgeNative;
+      if (native && native.saveText) {
+        /* Android shell: system document picker; result via callback. */
+        try { native.saveText(name, "application/json", text); return; }
+        catch { /* fall through to the download path */ }
+      }
+      const blob = new Blob([text], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      toast("Backup exported. Keep the file private.");
+    });
+    $("#importBtn").addEventListener("click", () => $("#importFile").click());
+    $("#sampleBtn2").addEventListener("click", () => {
+      if (!confirm("Replace all current data with labelled sample data?")) return;
+      state = Core.sampleState(Date.now());
+      savedToast(save(), "Sample data loaded."); closeSheet(); render();
+    });
+    $("#eraseBtn").addEventListener("click", () => {
+      if (!confirm("Erase ALL HealthForge data on this phone?")) return;
+      if (!confirm("This cannot be undone. Erase everything now?")) return;
+      state = Core.defaultState();
+      savedToast(save(), "All data erased."); closeSheet(); render();
+    });
+  }
+  window.__healthforgeSaved = (ok) => toast(ok
+    ? "Backup exported. Keep the file private."
+    : "Backup was not saved (cancelled or write failed).");
+  $("#importFile").addEventListener("change", async (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    ev.target.value = "";
+    if (!file) return;
+    if (file.size > Core.LIMITS.importBytes) {
+      toast("Backup refused: larger than 8 MB.");
+      return;
+    }
+    let text;
+    try { text = await file.text(); }
+    catch { toast("Could not read that file."); return; }
+    const result = Core.parseBackup(text);
+    if (!result.ok) { toast("Import failed: " + result.error); return; }
+    if (!confirm("Replace all current data with this backup? " +
+        result.state.entries.length + " entries, " +
+        result.state.medications.length + " medications" +
+        (result.dropped ? ", " + result.dropped + " invalid entries dropped" : "") +
+        (result.droppedMeds ? ", " + result.droppedMeds + " invalid medications dropped" : "") +
+        ".")) return;
+    const previous = state;
+    state = result.state;
+    if (!save()) {
+      /* A backup can exceed on-device storage quota even under the 8 MB
+         import limit; never claim an import that will vanish on restart. */
+      state = previous;
+      toast("Import refused: this backup is too large for on-device storage. " +
+        "Your current data was kept.");
+      return;
+    }
+    closeSheet(); render();
+    toast("Backup imported: " + result.state.entries.length + " entries.");
+  });
+
+  /* ---------- Guide & About ---------- */
+  function openGuide() {
+    openSheet("User guide", Guide.map((sec) =>
+      `<div class="guide-sec"><h3>${esc(sec.title)}</h3>
+       ${sec.body.map((p) => `<p>${esc(p)}</p>`).join("")}</div>`).join(""));
+  }
+  function openAbout() {
+    openSheet("About & Pro", `
+      <div class="about-head">
+        <img src="icon-192.png" alt="HealthForge icon" width="96" height="96"
+          class="about-icon">
+        <h3 class="about-name">HealthForge</h3>
+        <p class="muted flush">FORGE family · by A.R.J · Android</p>
+        <p class="muted small">github.com/ARJ-CODEX</p>
+      </div>
+      <h3>Free in this release</h3>
+      ${Core.FEATURES.map((f) => `<div class="list-row"><span aria-hidden="true">◆</span>
+        <div class="grow">${esc(f.label)}</div><span class="badge">Free</span></div>`).join("")}
+      <h3>Pro & sponsor</h3>
+      <p>A Pro tier and sponsor or crypto payment path are planned architecture only.
+        No checkout is configured in this build, so HealthForge will never ask for payment
+        details or wallet addresses here. Every tracking feature above stays free and complete.</p>
+      <div class="disclaimer" role="note"><strong>Not medical advice.</strong> ${esc(Core.DISCLAIMER)}</div>
+      <p class="muted small">Copyright (c) A.R.J. All rights reserved. Proprietary A.R.J
+        license; see LICENSE in the project. Your data stays on this phone: no account,
+        no cloud, no internet permission.</p>`);
+  }
+
+  /* ---------- Medication reminders (in-app; no zombie timers) ---------- */
+  function checkReminders() {
+    const schedule = Core.medSchedule(state, Core.dateKey(Date.now()), Date.now());
+    for (const s of schedule) {
+      const id = Core.dateKey(Date.now()) + "@" + s.medId + "@" + s.slot;
+      if (s.status === "due" && !notifiedSlots.has(id)) {
+        notifiedSlots.add(id);
+        if (state.settings.notify && !document.hidden) {
+          const title = "HealthForge medication due";
+          const body = s.name + (s.dose ? " · " + s.dose : "") + " (" + s.slot + ")";
+          try {
+            if (window.HealthForgeNative && window.HealthForgeNative.notify) {
+              window.HealthForgeNative.notify(title, body);
+            } else if ("Notification" in window && Notification.permission === "granted") {
+              new Notification(title, { body });
+            }
+          } catch { /* in-app badge remains the source of truth */ }
+        }
+        if (tab === "today" || tab === "more") render();
+      }
+    }
+  }
+  function startReminders() {
+    stopReminders();
+    checkReminders();
+    reminderTimer = setInterval(checkReminders, 60000);
+  }
+  function stopReminders() {
+    if (reminderTimer) { clearInterval(reminderTimer); reminderTimer = 0; }
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { stopReminders(); cancelChart(); }
+    else { startReminders(); render(); }
+  });
+  window.addEventListener("pagehide", () => { stopReminders(); cancelChart(); });
+  let resizeTimer = 0;
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { if (tab === "trends") renderTrends(); }, 150);
+  });
+
+  /* ---------- init ---------- */
+  applyMotion();
+  const initial = (location.hash || "#today").slice(1);
+  showTab(TITLES[initial] ? initial : "today", false);
+  history.replaceState({ tab }, "", "#" + tab);
+  startReminders();
+})();
