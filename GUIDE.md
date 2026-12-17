@@ -1,5 +1,7 @@
 # HealthForge User Guide
 
+**Current version:** 1.0.1 (2026-12-17) · **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/healthforge/releases) (tag `v1.0.1`)
+
 HealthForge for Android, by A.R.J. Private, local-only health tracking:
 water, weight and BMI, sleep, steps and activity, heart rate, blood
 pressure, glucose, mood, and medication reminders. Project home:
@@ -115,3 +117,7 @@ addresses. Beware of copies that do.
 
 Copyright (c) A.R.J. All rights reserved. Proprietary A.R.J license; see
 the `LICENSE` file.
+
+## Back button
+
+Pressing Android Back on the main screen asks **Stay** or **Exit** before HealthForge closes. Inside the app, Back closes the open panel or returns to the previous screen immediately. Entry, medication, goals and settings forms ask before discarding unsaved edits.

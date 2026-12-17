@@ -2,6 +2,7 @@
 (function (root) {
   "use strict";
   root.HealthForgeGuide = [
+    { title: "Download", body: ["Current version: 1.0.1 (2026-12-17)", "Official downloads: GitHub Releases: https://github.com/ARJ-CODEX/healthforge/releases (tag v1.0.1)", "Version 1.0.1 is a native Android release by A.R.J. Download HealthForge-1.0.1-android.apk from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.", "Verify before installing", "Download only from the official GitHub Releases page above. Verify the SHA-256 checksum of every downloaded asset against SHA256SUMS published with this release before installing; checksum verification does not replace code signing. No Pro checkout, sponsor link, crypto gateway, or wallet address is configured in this release, and no payment is taken in the app. The free version is complete. See CHANGELOG.md for version history and update notes. Back up or export your data before updating when the app provides an export option."] },
     { title: "Start in one minute", body: [
       "Open Today and tap + (top right) or any quick-add card to record water, weight, sleep, steps, heart rate, blood pressure, glucose, or mood.",
       "Set your height and daily goals in More, then Goals & profile, so BMI and the goal rings can be calculated.",
@@ -51,6 +52,9 @@
       "Data looks empty after reinstalling: app data is removed with the app. Import your exported backup to restore it."] },
     { title: "About", body: [
       "HealthForge is part of the FORGE family by A.R.J. Project home: github.com/ARJ-CODEX.",
-      "Copyright (c) A.R.J. All rights reserved. See the LICENSE file in the project for the proprietary A.R.J license."] }
+      "Copyright (c) A.R.J. All rights reserved. See the LICENSE file in the project for the proprietary A.R.J license."] },
+    { title: "Back button", body: [
+      "Pressing Android Back on the main screen asks Stay or Exit before HealthForge closes.",
+      "Inside the app, Back closes the open panel or returns to the previous screen immediately. Entry, medication, goals and settings forms ask before discarding unsaved edits." ] }
   ];
 })(typeof self !== "undefined" ? self : this);
