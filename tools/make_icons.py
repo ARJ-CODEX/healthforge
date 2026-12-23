@@ -91,15 +91,31 @@ def draw_icon():
         d.ellipse([x - r, y - r, x + r, y + r], fill=(255, 75, 82, 255))
     return img.resize((1024, 1024), Image.LANCZOS)
 
+def maskable_icon(master):
+    """Maskable variant: fully opaque full-bleed glossy-black background
+    (never the transparent master) with the artwork scaled inside the
+    66/108 safe circle, so any launcher mask can crop the edges without
+    cutting the frame. The master frame spans 816/1024 of its width, so
+    a 760px master puts the frame at about 606px, inside the 626px safe
+    diameter at 1024."""
+    bg = Image.new("RGBA", (1024, 1024), (11, 11, 15, 255))
+    art = master.resize((760, 760), Image.LANCZOS)
+    bg.alpha_composite(art, ((1024 - 760) // 2, (1024 - 760) // 2))
+    return bg
+
 def main():
     master = draw_icon()
     master.save(ROOT / "icon-1024.png")
-    for name, size in [("icon-512.png", 512), ("icon-maskable-512.png", 512),
+    for name, size in [("icon-512.png", 512),
                        ("icon-192.png", 192), ("apple-touch-icon.png", 180)]:
         master.resize((size, size), Image.LANCZOS).save(ROOT / name)
+    maskable_icon(master).resize((512, 512), Image.LANCZOS).save(
+        ROOT / "icon-maskable-512.png")
     mipmap = ROOT / "android/res/mipmap-xxxhdpi/ic_launcher.png"
     mipmap.parent.mkdir(parents=True, exist_ok=True)
     master.resize((192, 192), Image.LANCZOS).save(mipmap)
+    master.resize((192, 192), Image.LANCZOS).save(
+        mipmap.parent / "ic_launcher_round.png")
     master.save(ROOT / "favicon.ico", sizes=[(16, 16), (32, 32), (48, 48)])
     # SVG twin (flat shapes, same geometry, transparent outside frame)
     (ROOT / "icon.svg").write_text(SVG)

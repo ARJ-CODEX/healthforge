@@ -11,6 +11,7 @@
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   let state = load();
+  let pendingExternalReload = false; /* cross-tab change queued behind a panel */
   let tab = "today";
   let logFilter = "all";
   let logLimit = 150; /* cap rendered rows: 20,000 DOM rows froze the log */
@@ -35,10 +36,15 @@
     }
   }
   /* Returns false when persistence failed (e.g. localStorage quota);
-     callers must not claim success in that case. */
+     callers must not claim success in that case. The write is verified
+     by reading it back, so a silently dropped write is never reported
+     as saved. */
   function save() {
-    try { localStorage.setItem(KEY, JSON.stringify(state)); return true; }
-    catch { return false; }
+    try {
+      const text = JSON.stringify(state);
+      localStorage.setItem(KEY, text);
+      return localStorage.getItem(KEY) === text;
+    } catch { return false; }
   }
   const FULL_MSG = "Storage is full, so that was not saved on this phone. " +
     "Export a backup, then remove old entries.";
@@ -129,6 +135,27 @@
     const name = (location.hash || "#today").slice(1);
     showTab(TITLES[name] ? name : "today", false);
   });
+  /* Another tab/window saved newer data: reload it instead of silently
+     overwriting it with this tab's stale in-memory state on next save.
+     While a sheet/drawer is open (possible unsaved form), queue the
+     reload until the panel closes and say so. */
+  function applyExternalReload() {
+    if (!pendingExternalReload) return;
+    pendingExternalReload = false;
+    state = load();
+    render();
+  }
+  window.addEventListener("storage", (ev) => {
+    if (ev.key !== KEY) return;
+    if (!$("#sheet").hidden || $("#drawer").classList.contains("open")) {
+      pendingExternalReload = true;
+      toast("Data changed in another tab. It will reload when you close this panel.");
+      return;
+    }
+    state = load();
+    render();
+    toast("Data updated from another tab.");
+  });
   $("#backBtn").addEventListener("click", () => history.back());
   $(".skip").addEventListener("click", (ev) => {
     ev.preventDefault(); $("#main").focus({ preventScroll: true });
@@ -183,6 +210,7 @@
     $("#drawerScrim").hidden = true;
     $("#menuBtn").setAttribute("aria-expanded", "false");
     if (pop !== false && history.state && history.state.drawer) history.back();
+    if ($("#sheet").hidden) applyExternalReload();
   }
   $("#menuBtn").addEventListener("click", openDrawer);
   $("#drawerClose").addEventListener("click", () => closeDrawer());
@@ -214,6 +242,7 @@
     const back = sheetReturnFocus && sheetReturnFocus.isConnected
       ? sheetReturnFocus : $("#quickAddBtn");
     if (back && back.focus) back.focus({ preventScroll: true });
+    applyExternalReload();
   }
   $("#sheetClose").addEventListener("click", () => closeSheet());
   $("#sheetScrim").addEventListener("click", () => closeSheet());
@@ -283,7 +312,8 @@
     const bp = Core.latest(state, "bp");
     const glucose = Core.latest(state, "glucose");
     const moodToday = Core.entriesOnDay(state, todayKey)
-      .filter((e) => e.type === "mood").pop();
+      .filter((e) => e.type === "mood")
+      .reduce((best, e) => (!best || e.ts >= best.ts ? e : best), null);
     const bmiVal = weight ? Core.bmi(weight.kg, state.profile.heightCm) : null;
     const schedule = Core.medSchedule(state, todayKey, now);
     const dueCount = schedule.filter((s) => s.status === "due").length;
@@ -394,11 +424,7 @@
     animateRings($("#view-today"));
     bindCommon($("#view-today"));
     const sample = $("#sampleBtn");
-    if (sample) sample.addEventListener("click", () => {
-      state = Core.sampleState(Date.now());
-      savedToast(save(), "Sample data loaded. Erase it any time in More → Backup & data.");
-      render();
-    });
+    if (sample) sample.addEventListener("click", () => loadSampleData());
     $$("[data-water]", $("#view-today")).forEach((b) => b.addEventListener("click", () => {
       const ok = addEntry({ type: "water", ts: Date.now(), ml: Number(b.dataset.water) });
       savedToast(ok, "Water added: " + fmtWater(Number(b.dataset.water)) + " today " +
@@ -410,6 +436,43 @@
     }));
     $$("[data-take]", $("#view-today")).forEach((b) => b.addEventListener("click", () =>
       markTaken(b.dataset.take, b.dataset.slot)));
+  }
+
+  /* Sample data is additive and exactly removable: loading it never
+     replaces the user's entries, medications, profile, goals or
+     settings, and removing it deletes only sample-flagged rows.
+     A failed save reverts in memory too, so the screen never shows
+     sample data that would vanish on restart. */
+  function loadSampleData() {
+    const result = Core.addSampleData(state, Date.now());
+    if (!result.ok) {
+      toast(result.reason === "already"
+        ? "Sample data is already loaded. Remove it in More → Backup & data."
+        : "Not enough room for sample data at the " +
+          Core.fmtNum(Core.LIMITS.entries) + "-entry limit. Your data was kept.");
+      return false;
+    }
+    const previous = state;
+    state = result.state;
+    if (!save()) { state = previous; toast(FULL_MSG); render(); return false; }
+    toast("Sample data added (" + Core.fmtNum(result.addedEntries) +
+      " entries). Your own data, goals and settings were kept. " +
+      "Remove it any time in More → Backup & data.");
+    render();
+    return true;
+  }
+  function removeSampleData() {
+    if (!Core.hasSampleData(state)) { toast("No sample data is loaded."); return false; }
+    if (!confirm("Remove the labelled sample data? Your own entries, " +
+        "medications, profile, goals and settings are kept.")) return false;
+    const previous = state;
+    const result = Core.removeSampleData(state);
+    state = result.state;
+    if (!save()) { state = previous; toast(FULL_MSG); render(); return false; }
+    toast("Sample data removed (" + Core.fmtNum(result.removedEntries) +
+      " entries). Your own data was kept.");
+    render();
+    return true;
   }
 
   /* Insert one already-validated entry without re-normalizing the whole
@@ -790,7 +853,7 @@
     const ts = when ? new Date(when).getTime() : Date.now();
     if (!Number.isFinite(ts)) return { error: "That date and time is not valid." };
     const base = { type, ts, note: v("#fNote") };
-    const num = (id) => { const s = v(id); return s === "" ? null : Number(s); };
+    const num = (id) => { const s = v(id); return s === "" ? null : Core.strictNum(s); };
     switch (type) {
       case "water": { const n = num("#fMl");
         return { entry: { ...base, ml: n == null ? null : imperial() ? Core.ozToMl(n) : n } }; }
@@ -834,7 +897,18 @@
     $("#addForm").addEventListener("submit", (ev) => {
       ev.preventDefault();
       const { entry, error } = readForm(type);
-      const normalized = !error && entry ? Core.normalizeEntry(entry) : null;
+      /* Optional fields: an invalid value typed here is a typo to fix,
+         not silently omitted (import omits invalid optional fields;
+         the form must not). */
+      const optionalBad = [["#fMinutes", Core.RANGES.minutes],
+        ["#fPulse", Core.RANGES.pulse]].some(([id, range]) => {
+          const el = $(id);
+          if (!el || Core.normalizeDigits(el.value).trim() === "") return false;
+          const n = Core.strictNum(Core.normalizeDigits(el.value).trim());
+          return n == null || n < range[0] || n > range[1];
+        });
+      const normalized = !error && !optionalBad && entry
+        ? Core.normalizeEntry(entry) : null;
       if (!normalized) {
         $("#formError").innerHTML = `<div class="error-box" role="alert">
           ${esc(error || "Please check the values and units shown under each field, then save again.")}</div>`;
@@ -973,7 +1047,7 @@
     $("#goalForm").addEventListener("submit", (ev) => {
       ev.preventDefault();
       const num = (id) => { const s = Core.normalizeDigits($(id).value).trim();
-        return s === "" ? null : Number(s); };
+        return s === "" ? null : Core.strictNum(s); };
       const heightRaw = num("#gHeight");
       const candidate = Core.normalizeState({ ...state,
         profile: { heightCm: heightRaw == null ? null
@@ -1003,8 +1077,47 @@
   }
 
   /* ---------- Settings ---------- */
+  /* The native shell reports the real permission outcome here
+     ("granted" | "denied"); the setting and the checkbox must reflect
+     it instead of claiming notifications work when they do not. */
+  window.__healthforgeNotifyPermission = (outcome) => {
+    const granted = outcome === true || outcome === "granted";
+    const status = $("#notifyStatus");
+    const box = $("#sNotify");
+    if (granted) {
+      if (status) status.textContent =
+        "System notifications are allowed while the app is open.";
+      if (box) closeSheet(); /* save flow complete; denial stays open */
+      return;
+    }
+    if (state.settings.notify) {
+      state.settings.notify = false;
+      save();
+    }
+    if (box) box.checked = false;
+    if (status) status.textContent =
+      "Notification permission was denied, so medication notifications " +
+      "are off. In-app due reminders still work.";
+    toast("Notification permission denied. In-app reminders still work.");
+  };
   function openSettings() {
     const s = state.settings;
+    const native = window.HealthForgeNative;
+    let initialStatus = "";
+    if (native && typeof native.notificationsGranted === "function") {
+      try {
+        initialStatus = native.notificationsGranted()
+          ? "System notifications are allowed while the app is open."
+          : "System notification permission is not granted yet. " +
+            "Turn notifications on and save to be asked.";
+      } catch { initialStatus = ""; }
+    } else if ("Notification" in window) {
+      initialStatus = Notification.permission === "granted"
+        ? "System notifications are allowed while the app is open."
+        : Notification.permission === "denied"
+          ? "System notifications are blocked by the browser. In-app reminders still work."
+          : "System notification permission has not been asked yet.";
+    }
     openSheet("Settings", `
       <label class="field">Units<select id="sUnits" lang="en">
         <option value="metric" ${s.units === "metric" ? "selected" : ""}>Metric (kg, ml, cm)</option>
@@ -1019,31 +1132,54 @@
         Background alarms are not guaranteed.</small></div>
         <input type="checkbox" id="sNotify" ${s.notify ? "checked" : ""}
           aria-label="Medication notifications"></div>
-      <p class="muted small" id="notifyStatus"></p>
+      <p class="muted small" id="notifyStatus">${esc(initialStatus)}</p>
       <div class="btn-row"><button type="button" class="primary-btn" id="sSave">Save settings</button></div>`);
     $("#sSave").addEventListener("click", async () => {
       state.settings.units = $("#sUnits").value === "imperial" ? "imperial" : "metric";
       state.settings.reducedMotion = $("#sMotion").checked;
       state.settings.notify = $("#sNotify").checked;
-      const native = window.HealthForgeNative;
-      if (state.settings.notify && native && native.requestNotifications) {
-        try { native.requestNotifications(); } catch { /* status stays honest */ }
-      } else if (state.settings.notify && "Notification" in window &&
+      const wantNotify = state.settings.notify;
+      const bridge = window.HealthForgeNative;
+      if (wantNotify && bridge && bridge.requestNotifications) {
+        /* Keep the sheet open: the shell reports granted/denied through
+           __healthforgeNotifyPermission, which updates the checkbox and
+           status text to match reality. */
+        const status = $("#notifyStatus");
+        if (status) status.textContent = "Waiting for system permission…";
+        const ok = save();
+        applyMotion(); render(); startReminders();
+        savedToast(ok, "Settings saved. Checking notification permission…");
+        try { bridge.requestNotifications(); }
+        catch { window.__healthforgeNotifyPermission("denied"); }
+        return;
+      }
+      if (wantNotify && "Notification" in window &&
           Notification.permission === "default") {
-        try { await Notification.requestPermission(); } catch { /* honest status below */ }
+        try { await Notification.requestPermission(); } catch { /* reflected below */ }
+      }
+      if (wantNotify && "Notification" in window &&
+          Notification.permission !== "granted") {
+        state.settings.notify = false;
+        const box = $("#sNotify"); if (box) box.checked = false;
+        const status = $("#notifyStatus");
+        if (status) status.textContent =
+          "Notification permission was not granted, so medication " +
+          "notifications are off. In-app due reminders still work.";
+        const ok = save();
+        applyMotion(); render(); startReminders();
+        savedToast(ok, "Settings saved. Notifications are off because " +
+          "permission was not granted; in-app reminders still work.");
+        return;
       }
       const ok = save();
       applyMotion(); closeSheet(); render(); startReminders();
-      const canNotify = !!(native && native.notify) ||
-        ("Notification" in window && Notification.permission === "granted");
-      savedToast(ok, "Settings saved." + (state.settings.notify && !canNotify
-        ? " System notifications are unavailable or not permitted; in-app reminders still work."
-        : ""));
+      savedToast(ok, "Settings saved.");
     });
   }
 
   /* ---------- Backup & data ---------- */
   function openBackup() {
+    const hasSample = Core.hasSampleData(state);
     openSheet("Backup & data", `
       <p>Your data is stored only in this app on this phone.
         ${Core.fmtNum(state.entries.length)} entries and
@@ -1054,10 +1190,20 @@
       </div>
       <p class="muted small">The backup contains your health log in readable JSON. Keep it
         somewhere private. Import replaces all current data after confirmation; invalid
-        entries are dropped and files over 8 MB are refused.</p>
+        entries are dropped and files over 16 MB are refused. Export uses the same
+        16 MB limit, so an exported backup can always be imported back.</p>
       <h3>Sample data</h3>
-      <div class="btn-row"><button type="button" class="ghost-btn" id="sampleBtn2">
-        Replace with 30 days of sample data</button></div>
+      <p class="muted small">${hasSample
+        ? "Labelled sample data is loaded. Removing it deletes only the sample " +
+          "entries and sample medication; your own data, profile, goals and " +
+          "settings are kept."
+        : "Add 30 days of labelled sample data to explore charts. It is added " +
+          "alongside your own data and never replaces your profile, goals or settings."}</p>
+      <div class="btn-row">${hasSample
+        ? `<button type="button" class="ghost-btn" id="removeSampleBtn">
+             Remove sample data</button>`
+        : `<button type="button" class="ghost-btn" id="sampleBtn2">
+             Add 30 days of sample data</button>`}</div>
       <h3>Danger zone</h3>
       <div class="btn-row"><button type="button" class="danger-btn" id="eraseBtn">
         Erase all data on this phone</button></div>
@@ -1065,45 +1211,75 @@
         this log later.</p>`);
     $("#exportBtn").addEventListener("click", () => {
       const name = "healthforge-backup-" + Core.dateKey(Date.now()) + ".json";
-      const text = Core.exportBackup(state);
-      const native = window.HealthForgeNative;
-      if (native && native.saveText) {
-        /* Android shell: system document picker; result via callback. */
-        try { native.saveText(name, "application/json", text); return; }
-        catch { /* fall through to the download path */ }
+      const report = Core.exportBackupReport(state);
+      /* Pre-export checks, before any save starts: refuse a backup that
+         could not be imported back, and name anything normalization
+         would drop so it is never silently left out. */
+      if (report.tooLarge) {
+        toast("Export refused: this backup would be larger than the 16 MB " +
+          "import limit, so HealthForge could not import it back. " +
+          "Remove old entries or shorten long notes, then export again.");
+        return;
       }
-      const blob = new Blob([text], { type: "application/json" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-      toast("Backup exported. Keep the file private.");
+      const dropped = report.droppedEntries + report.droppedMedications;
+      if (dropped && !confirm("Export " + Core.fmtNum(report.entries) +
+          " entries and " + Core.fmtNum(report.medications) + " medications? " +
+          Core.fmtNum(report.droppedEntries) + " entries and " +
+          Core.fmtNum(report.droppedMedications) +
+          " medications are invalid or over the limit and would NOT be " +
+          "included in this backup.")) return;
+      /* Real platform save path; a native failure never falls through
+         to a blob download (saves nothing in Android WebView) with a
+         false success toast. */
+      Core.saveTextFile({ window, document, URL, Blob, setTimeout, clearTimeout },
+        name, "application/json", report.text).then((r) => {
+        if (r.ok)
+          toast("Backup exported: " + Core.fmtNum(report.entries) + " entries, " +
+            Core.fmtNum(report.medications) + " medications" +
+            (dropped ? "; " + Core.fmtNum(dropped) +
+              " invalid or over-limit rows were not included" : "") +
+            ". Keep the file private.");
+        else if (r.reason === "timeout")
+          toast("Export could not be confirmed in time, so nothing was " +
+            "marked saved. Check the file before relying on it.");
+        else if (r.cancelled && r.unconfirmed)
+          toast("Backup was cancelled or could not be confirmed, so nothing was marked saved.");
+        else if (r.cancelled) toast("Backup was not saved (cancelled).");
+        else if (r.busy) toast("Finish the current save first.");
+        else if (r.reason === "no-native-save")
+          toast("Export is not available in this Android build, so nothing was saved. Update HealthForge and try again.");
+        else if (r.reason === "too-large") toast("This backup is too large to save on this device.");
+        else toast("Export failed, so nothing was saved. Please try again.");
+      });
     });
     $("#importBtn").addEventListener("click", () => $("#importFile").click());
-    $("#sampleBtn2").addEventListener("click", () => {
-      if (!confirm("Replace all current data with labelled sample data?")) return;
-      state = Core.sampleState(Date.now());
-      savedToast(save(), "Sample data loaded."); closeSheet(); render();
+    const sampleBtn = $("#sampleBtn2");
+    if (sampleBtn) sampleBtn.addEventListener("click", () => {
+      if (loadSampleData()) { closeSheet(); render(); }
+    });
+    const removeSampleBtn = $("#removeSampleBtn");
+    if (removeSampleBtn) removeSampleBtn.addEventListener("click", () => {
+      if (removeSampleData()) { closeSheet(); render(); }
     });
     $("#eraseBtn").addEventListener("click", () => {
       if (!confirm("Erase ALL HealthForge data on this phone?")) return;
       if (!confirm("This cannot be undone. Erase everything now?")) return;
+      const previous = state;
       state = Core.defaultState();
-      savedToast(save(), "All data erased."); closeSheet(); render();
+      if (!save()) { state = previous; toast(FULL_MSG); return; }
+      toast("All data erased."); closeSheet(); render();
     });
   }
-  window.__healthforgeSaved = (ok) => toast(ok
-    ? "Backup exported. Keep the file private."
-    : "Backup was not saved (cancelled or write failed).");
+  /* Shell reports via window.__healthforgeSaved, installed per-export
+     by Core.saveTextFile with an identity-checked settle. */
   $("#importFile").addEventListener("change", async (ev) => {
     const file = ev.target.files && ev.target.files[0];
     ev.target.value = "";
     if (!file) return;
-    if (file.size > Core.LIMITS.importBytes) {
-      toast("Backup refused: larger than 8 MB.");
+    /* file.size pre-check before reading: never load an oversize file
+       into memory just to refuse it afterwards. */
+    if (!Number.isFinite(file.size) || file.size > Core.LIMITS.importBytes) {
+      toast("Backup refused: larger than 16 MB.");
       return;
     }
     let text;
@@ -1120,7 +1296,7 @@
     const previous = state;
     state = result.state;
     if (!save()) {
-      /* A backup can exceed on-device storage quota even under the 8 MB
+      /* A backup can exceed on-device storage quota even under the 16 MB
          import limit; never claim an import that will vanish on restart. */
       state = previous;
       toast("Import refused: this backup is too large for on-device storage. " +
@@ -1128,7 +1304,13 @@
       return;
     }
     closeSheet(); render();
-    toast("Backup imported: " + result.state.entries.length + " entries.");
+    toast("Backup imported: " + Core.fmtNum(result.state.entries.length) +
+      " entries, " + Core.fmtNum(result.state.medications.length) +
+      " medications" +
+      (result.dropped || result.droppedMeds
+        ? "; " + Core.fmtNum(result.dropped) + " entries and " +
+          Core.fmtNum(result.droppedMeds) + " medications were dropped as invalid"
+        : "") + ".");
   });
 
   /* ---------- Guide & About ---------- */

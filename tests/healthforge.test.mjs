@@ -180,7 +180,11 @@ test("strict numerics: hostile shapes cannot become values", () => {
 
 test("medtaken slot/name validation and fmtNum empties", () => {
   assert.equal(entry("medtaken", { name: "   ", slot: "08:00" }), null);
-  assert.equal(entry("medtaken", { name: "Vit D", slot: "99:99" }).slot, "");
+  // Slotless/invalid slot is derived from the entry time, never an
+  // orphan "" slot that can never match a schedule (round-1 F17).
+  const slotless = Core.normalizeEntry({ type: "medtaken",
+    ts: new Date(2026, 0, 5, 8, 37).getTime(), name: "Vit D", slot: "99:99" });
+  assert.equal(slotless.slot, "08:37");
   assert.equal(entry("medtaken", { name: " Vit D ", slot: "08:00" }).name, "Vit D");
   assert.equal(Core.fmtNum(null), "—");
   assert.equal(Core.fmtNum(""), "—");

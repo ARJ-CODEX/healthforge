@@ -22,7 +22,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   outline:3px solid var(--gold);outline-offset:2px}
 #app{max-width:760px;margin:0 auto;min-height:100dvh;display:flex;flex-direction:column}
 #topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:12px;
-  padding:12px 16px;background:rgba(11,11,15,.92);backdrop-filter:blur(10px);
+  padding:calc(12px + env(safe-area-inset-top)) 16px 12px;
+  background:rgba(11,11,15,.92);backdrop-filter:blur(10px);
   border-bottom:1px solid var(--line)}
 .brand-icon{border-radius:11px;flex:0 0 auto}
 .top-title{flex:1;min-width:0}

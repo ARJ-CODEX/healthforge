@@ -1,6 +1,6 @@
 # HealthForge User Guide
 
-**Current version:** 1.0.1 (2026-12-17) · **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/healthforge/releases) (tag `v1.0.1`)
+**Current version:** 1.0.1 (2026-12-23) · **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/healthforge/releases) (tag `v1.0.1`)
 
 HealthForge for Android, by A.R.J. Private, local-only health tracking:
 water, weight and BMI, sleep, steps and activity, heart rate, blood
@@ -33,7 +33,10 @@ Never change medication because of this app.
 - Mood logs in one tap. Medication slots due today have **Mark taken**
   buttons.
 - On an empty dashboard you can load 30 days of clearly labelled sample
-  data to explore charts, then erase it in **More → Backup & data**.
+  data to explore charts. Sample data is added alongside your own data
+  and never replaces your profile, goals, or settings; remove exactly
+  the sample rows any time with **Remove sample data** in
+  **More → Backup & data**.
 
 ## Logging readings
 
@@ -61,6 +64,10 @@ times. Mark slots taken from Today or the Medications screen. Pause,
 resume, or delete medications at any time; past taken entries stay in the
 log.
 
+Medication notifications keep the medication name and dose off the lock
+screen; tapping a notification opens HealthForge. Screenshots and screen
+recording are blocked while HealthForge is open, to protect your log.
+
 Honest limit: reminders appear inside the app. With notifications enabled
 in **More → Settings** and notification permission granted, HealthForge
 also posts a system notification while the app is open. This Android shell cannot guarantee
@@ -86,11 +93,13 @@ respecting the system setting), and in-app reminder notifications.
 
 ## Backup, import, privacy, and erasing
 
-- **Export** in **More → Backup & data** writes a readable JSON backup
-  through the system file picker. Keep it private: anyone with the file
-  can read your health log.
+- **Export** in **More → Backup & data** writes a JSON backup through
+  the system file picker. Keep it private: anyone with the file can read
+  your health log. Export and import share the same 16 MB limit, so an
+  exported backup can always be imported back; if anything would be
+  left out of the backup, HealthForge tells you before saving.
 - **Import** replaces all current data after confirmation. Invalid or
-  hostile entries are dropped; files over 8 MB are refused.
+  hostile entries are dropped and reported; files over 16 MB are refused.
 - HealthForge requests no internet permission and sends nothing anywhere.
 - Deleting the app deletes its data. **Erase all data** removes everything
   after a double confirmation and cannot be undone.
@@ -109,7 +118,7 @@ addresses. Beware of copies that do.
 - **BMI missing**: save height in Goals & profile and log a weight.
 - **Reminder missing**: open the app for due slots, enable notifications,
   and keep a phone alarm for critical medication.
-- **Import failed**: use a HealthForge version 1 backup under 8 MB.
+- **Import failed**: use a HealthForge version 1 backup under 16 MB.
 - **Empty after reinstall**: app data is removed with the app; import your
   backup to restore.
 

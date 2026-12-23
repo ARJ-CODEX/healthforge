@@ -7,13 +7,16 @@ import android.content.DialogInterface;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.view.KeyEvent;
+import android.view.WindowManager;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -52,6 +55,8 @@ public class MainActivity extends Activity {
     private static final int REQ_SAVE = 43;
     private static final int REQ_NOTIFY = 44;
     private static final String CHANNEL_ID = "medication-due";
+    /* Unified with core.js LIMITS: export/import/save all cap at
+       16,000,000 (bytes in JS, chars here as an upper bound). */
     private static final int MAX_SAVE_CHARS = 16_000_000;
 
     private WebView web;
@@ -110,6 +115,10 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        /* Health data: keep it out of screenshots, screen recording and
+           the recents thumbnail. */
+        getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE);
         executor = Executors.newSingleThreadExecutor();
         web = new WebView(this);
         web.setBackgroundColor(Color.rgb(11, 11, 15));
@@ -117,8 +126,14 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
-        s.setAllowFileAccess(true);
+        /* No file:// access beyond the bundled android_asset pages
+           (assets stay reachable with allowFileAccess off). Content
+           access stays on only because the import file picker hands
+           the page a content:// file to read. */
+        s.setAllowFileAccess(false);
         s.setAllowContentAccess(true);
+        s.setAllowFileAccessFromFileURLs(false);
+        s.setAllowUniversalAccessFromFileURLs(false);
         web.addJavascriptInterface(new NativeBridge(), "HealthForgeNative");
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
@@ -167,35 +182,77 @@ public class MainActivity extends Activity {
             final String text = pendingSaveText;
             pendingSaveText = null;
             Uri uri = (res == RESULT_OK && data != null) ? data.getData() : null;
-            if (uri == null || text == null || executor == null) {
-                notifySaved(false);
+            if (uri == null) {
+                /* Distinguish the user backing out of the picker from a
+                   real failure: only the former is "cancelled". */
+                notifySaved(res == RESULT_CANCELED ? "cancelled" : "failed");
+                return;
+            }
+            if (text == null || executor == null) {
+                notifySaved("failed");
                 return;
             }
             final Uri target = uri;
-            executor.execute(new Runnable() {
-                @Override public void run() {
-                    boolean ok = false;
-                    try (OutputStream out = getContentResolver().openOutputStream(target, "wt")) {
-                        if (out != null) {
-                            out.write(text.getBytes(StandardCharsets.UTF_8));
-                            ok = true;
+            try {
+                executor.execute(new Runnable() {
+                    @Override public void run() {
+                        boolean ok = false;
+                        try (OutputStream out = getContentResolver()
+                                .openOutputStream(target, "wt")) {
+                            if (out != null) {
+                                out.write(text.getBytes(StandardCharsets.UTF_8));
+                                out.flush();
+                                ok = true;
+                            }
+                        } catch (Exception e) {
+                            ok = false;
                         }
-                    } catch (Exception e) {
-                        ok = false;
+                        if (!ok) deletePartial(target);
+                        final String outcome = ok ? "saved" : "failed";
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() { notifySaved(outcome); }
+                        });
                     }
-                    final boolean result = ok;
-                    runOnUiThread(new Runnable() {
-                        @Override public void run() { notifySaved(result); }
-                    });
-                }
-            });
+                });
+            } catch (Exception e) {
+                notifySaved("failed");
+            }
         }
     }
 
-    private void notifySaved(boolean ok) {
+    /* Outcome codes reported to the page: "saved" | "cancelled" |
+       "failed" | "too-large". A write failure is never "cancelled". */
+    private void notifySaved(String outcome) {
         if (web != null) {
             web.evaluateJavascript(
-                    "window.__healthforgeSaved && window.__healthforgeSaved(" + ok + ")", null);
+                    "window.__healthforgeSaved && window.__healthforgeSaved('"
+                            + outcome + "')", null);
+        }
+    }
+
+    /* A failed write must not leave a truncated backup behind that
+       looks like a real one. Best effort: some providers refuse. */
+    private void deletePartial(Uri uri) {
+        try {
+            if (DocumentsContract.isDocumentUri(this, uri)) {
+                DocumentsContract.deleteDocument(getContentResolver(), uri);
+            } else {
+                getContentResolver().delete(uri, null, null);
+            }
+        } catch (Exception e) { /* provider refused; nothing more to do */ }
+    }
+
+    @Override public void onRequestPermissionsResult(int req,
+            String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(req, permissions, grantResults);
+        if (req != REQ_NOTIFY) return;
+        boolean granted = grantResults.length > 0 &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (web != null) {
+            web.evaluateJavascript(
+                    "window.__healthforgeNotifyPermission && "
+                            + "window.__healthforgeNotifyPermission('"
+                            + (granted ? "granted" : "denied") + "')", null);
         }
     }
 
@@ -264,8 +321,19 @@ public class MainActivity extends Activity {
         public void saveText(final String name, final String mime, final String text) {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
-                    if (text == null || text.length() > MAX_SAVE_CHARS) {
-                        notifySaved(false);
+                    /* Busy guard: a second save must never overwrite the
+                       pending text of the save whose picker is open. It
+                       is dropped silently here because reporting an
+                       outcome would settle the FIRST save in the page;
+                       core.js already returns "busy" to the second
+                       caller before it reaches this bridge. */
+                    if (pendingSaveText != null) return;
+                    if (text == null) {
+                        notifySaved("failed");
+                        return;
+                    }
+                    if (text.length() > MAX_SAVE_CHARS) {
+                        notifySaved("too-large");
                         return;
                     }
                     pendingSaveText = text;
@@ -280,10 +348,17 @@ public class MainActivity extends Activity {
                         startActivityForResult(intent, REQ_SAVE);
                     } catch (Exception e) {
                         pendingSaveText = null;
-                        notifySaved(false);
+                        notifySaved("failed");
                     }
                 }
             });
+        }
+
+        @JavascriptInterface
+        public boolean notificationsGranted() {
+            return Build.VERSION.SDK_INT < 33 ||
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                            == PackageManager.PERMISSION_GRANTED;
         }
 
         @JavascriptInterface
@@ -296,6 +371,13 @@ public class MainActivity extends Activity {
                         requestPermissions(
                                 new String[]{Manifest.permission.POST_NOTIFICATIONS},
                                 REQ_NOTIFY);
+                    } else if (web != null) {
+                        /* Already allowed: still report the outcome so the
+                           page state reflects reality. */
+                        web.evaluateJavascript(
+                                "window.__healthforgeNotifyPermission && "
+                                        + "window.__healthforgeNotifyPermission('granted')",
+                                null);
                     }
                 }
             });
@@ -324,10 +406,35 @@ public class MainActivity extends Activity {
                     } else {
                         builder = new Notification.Builder(MainActivity.this);
                     }
+                    /* Tapping opens the app (singleTask activity, so no
+                       duplicate instance). The medication name/dose is
+                       private: lock-screen / public version is generic. */
+                    Intent open = new Intent(MainActivity.this, MainActivity.class);
+                    open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP
+                            | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    PendingIntent contentIntent = PendingIntent.getActivity(
+                            MainActivity.this, 0, open,
+                            PendingIntent.FLAG_UPDATE_CURRENT
+                                    | PendingIntent.FLAG_IMMUTABLE);
+                    Notification.Builder publicBuilder;
+                    if (Build.VERSION.SDK_INT >= 26) {
+                        publicBuilder = new Notification.Builder(
+                                MainActivity.this, CHANNEL_ID);
+                    } else {
+                        publicBuilder = new Notification.Builder(MainActivity.this);
+                    }
+                    Notification publicVersion = publicBuilder
+                            .setSmallIcon(smallIcon())
+                            .setContentTitle("HealthForge")
+                            .setContentText("Medication due")
+                            .build();
                     Notification n = builder
                             .setSmallIcon(smallIcon())
                             .setContentTitle(title == null ? "HealthForge" : title)
                             .setContentText(body == null ? "" : body)
+                            .setContentIntent(contentIntent)
+                            .setVisibility(Notification.VISIBILITY_PRIVATE)
+                            .setPublicVersion(publicVersion)
                             .setAutoCancel(true)
                             .build();
                     nm.notify(notifySeq++, n);

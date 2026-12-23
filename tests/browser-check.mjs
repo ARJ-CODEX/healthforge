@@ -1,20 +1,59 @@
 /* HealthForge browser smoke test by A.R.J.
    Headless Chromium: empty state, sample data, drawer, add entry, trends
-   chart, calendar, medications, guide, overflow, console errors. */
+   chart, calendar, medications, guide, overflow, console errors.
+   Portable: paths resolve relative to this file; override with
+   PLAYWRIGHT_CORE_PATH (module or package.json) and CHROMIUM_PATH.
+   Screenshots are written only with HF_SCREENSHOTS=1, so a plain run
+   never mutates the repository. */
 import { createRequire } from "node:module";
 import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 
-const require = createRequire("/home/hatch/workspace/app-audit/tools/package.json");
-const { chromium } = require("playwright-core");
-const exeDir = fs.readdirSync(process.env.HOME + "/.cache/ms-playwright")
-  .filter((d) => d.startsWith("chromium_headless_shell")).sort().pop();
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+function loadPlaywrightCore() {
+  const candidates = [
+    process.env.PLAYWRIGHT_CORE_PATH,
+    path.join(root, "package.json"),
+    path.join(root, "..", "app-audit", "tools", "package.json")
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      const req = createRequire(
+        candidate.endsWith(".json") ? candidate : candidate + "/package.json");
+      return req("playwright-core");
+    } catch { /* try the next location */ }
+  }
+  throw new Error("playwright-core not found; set PLAYWRIGHT_CORE_PATH");
+}
+function chromiumExecutable() {
+  if (process.env.CHROMIUM_PATH) return process.env.CHROMIUM_PATH;
+  const cache = path.join(process.env.HOME || "", ".cache", "ms-playwright");
+  if (fs.existsSync(cache)) {
+    const dirs = fs.readdirSync(cache)
+      .filter((d) => d.startsWith("chromium")).sort().reverse();
+    for (const dir of dirs) {
+      for (const rel of ["chrome-headless-shell-linux64/chrome-headless-shell",
+                         "chrome-linux/chrome", "chrome-linux64/chrome"]) {
+        const exe = path.join(cache, dir, rel);
+        if (fs.existsSync(exe)) return exe;
+      }
+    }
+  }
+  return undefined; /* let playwright-core use its own registry */
+}
+const { chromium } = loadPlaywrightCore();
 const browser = await chromium.launch({
-  executablePath: `${process.env.HOME}/.cache/ms-playwright/${exeDir}/chrome-headless-shell-linux64/chrome-headless-shell`,
+  executablePath: chromiumExecutable(),
   args: ["--no-sandbox"]
 });
 const errors = [];
-const root = "/home/hatch/workspace/healthforge";
+const shot = async (page, name) => {
+  if (process.env.HF_SCREENSHOTS === "1") {
+    await page.screenshot({ path: path.join(root, "docs", name) });
+  }
+};
 try {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 },
     locale: "fa-IR" }); // Persian locale: numerals must stay English
@@ -27,19 +66,19 @@ try {
       document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(over <= 1, label + " horizontal overflow " + over + "px");
   };
-  await page.goto("file://" + root + "/index.html", { waitUntil: "load" });
+  await page.goto("file://" + path.join(root, "index.html"), { waitUntil: "load" });
   await page.waitForTimeout(500);
   assert.match(await page.textContent("body"), /Welcome to HealthForge/);
   assert.match(await page.textContent("body"), /Not medical advice/);
   await noOverflow("today-empty");
-  await page.screenshot({ path: root + "/docs/screenshot-empty.png" });
+  await shot(page, "screenshot-empty.png");
 
   // Hamburger drawer: open, navigate to Trends, back closes views cleanly
   await page.click("#menuBtn");
   await page.waitForTimeout(450);
   assert.equal(await page.getAttribute("#drawer", "aria-hidden"), "false");
   assert.match(await page.textContent("#drawerNav"), /Medications/);
-  await page.screenshot({ path: root + "/docs/screenshot-drawer.png" });
+  await shot(page, "screenshot-drawer.png");
   await page.click('[data-drawer="today"]');
   await page.waitForTimeout(450);
   assert.equal(await page.getAttribute("#drawer", "aria-hidden"), "true");
@@ -53,7 +92,7 @@ try {
   await noOverflow("today-sample");
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForTimeout(3400); // let toast clear for evidence shot
-  await page.screenshot({ path: root + "/docs/screenshot-today.png" });
+  await shot(page, "screenshot-today.png");
 
   // Quick water + mood
   await page.click('[data-water="250"]');
@@ -82,6 +121,11 @@ try {
   assert.match(await page.textContent("#formError"), /check the values/);
   await page.click("#sheetClose");
   await page.waitForTimeout(400);
+  // Dirty-form guard: closing must ask Discard/Keep editing first.
+  assert.match(await page.textContent(".arj-back-dialog"),
+    /Discard unsaved changes/);
+  await page.click('.arj-back-dialog button:has-text("Discard")');
+  await page.waitForTimeout(400);
 
   // Trends chart actually paints
   await page.click('[data-tab="trends"]');
@@ -98,14 +142,14 @@ try {
   await page.click('[data-metric="steps"]');
   await page.waitForTimeout(1100);
   await noOverflow("trends");
-  await page.screenshot({ path: root + "/docs/screenshot-trends.png" });
+  await shot(page, "screenshot-trends.png");
 
   // Calendar + log
   await page.click('[data-tab="calendar"]');
   await page.waitForTimeout(500);
   assert.ok(await page.$(".cal-day.today"), "today highlighted");
   await noOverflow("calendar");
-  await page.screenshot({ path: root + "/docs/screenshot-calendar.png" });
+  await shot(page, "screenshot-calendar.png");
   await page.click('[data-tab="log"]');
   await page.waitForTimeout(400);
   assert.match(await page.textContent("#view-log"), /entries stored/);
@@ -117,7 +161,7 @@ try {
   await page.click('[data-more="meds"]');
   await page.waitForTimeout(500);
   assert.match(await page.textContent("#sheetBody"), /Reminder limits/);
-  await page.screenshot({ path: root + "/docs/screenshot-medications.png" });
+  await shot(page, "screenshot-medications.png");
   await page.click("#sheetClose");
   await page.waitForTimeout(400);
 
@@ -134,6 +178,19 @@ try {
   await page.waitForTimeout(400);
   await noOverflow("more");
 
+  // Removing sample data keeps the user's own entries (the BP reading
+  // added above) and removes the sample medication.
+  await page.click('[data-more="backup"]');
+  await page.waitForTimeout(400);
+  assert.match(await page.textContent("#sheetBody"), /Remove sample data/);
+  await page.click("#removeSampleBtn");
+  await page.waitForTimeout(500);
+  await page.click('[data-tab="today"]');
+  await page.waitForTimeout(400);
+  const afterRemove = await page.textContent("body");
+  assert.match(afterRemove, /121\/79 mmHg/, "own entry survives sample removal");
+  assert.doesNotMatch(afterRemove, /Sample vitamin/, "sample medication removed");
+
   // Persistence across reload
   await page.reload({ waitUntil: "load" });
   await page.waitForTimeout(600);
@@ -145,10 +202,10 @@ try {
   await page.setViewportSize({ width: 320, height: 640 });
   await page.waitForTimeout(400);
   await noOverflow("today-320");
-  await page.screenshot({ path: root + "/docs/screenshot-small.png" });
+  await shot(page, "screenshot-small.png");
 
   assert.deepEqual(errors, [], "console/page errors: " + errors.join(" | "));
-  console.log("BROWSER OK: drawer, sample, add/invalid entry, chart pixels=" +
+  console.log("BROWSER OK: drawer, sample add/remove, add/invalid entry, chart pixels=" +
     painted + ", calendar, log, meds, guide, about, persistence, overflow, fa-IR numerals");
 } finally {
   await browser.close();

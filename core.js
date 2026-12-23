@@ -7,9 +7,14 @@
 })(typeof self !== "undefined" ? self : this, function () {
   "use strict";
   const VERSION = 1;
+  /* One unified backup cap: export, import, the native save bridge
+     (MAX_SAVE_CHARS in MainActivity.java) and saveTextFile all refuse
+     above the same 16,000,000-byte limit, so an exported backup can
+     always be imported back. */
   const LIMITS = Object.freeze({
     entries: 20000, medications: 100, medName: 80, dose: 60, note: 500,
-    activity: 60, importBytes: 8_000_000, timesPerMed: 8
+    activity: 60, importBytes: 16_000_000, exportBytes: 16_000_000,
+    saveBytes: 16_000_000, timesPerMed: 8
   });
   const TYPES = Object.freeze(["water", "weight", "sleep", "steps", "heart",
     "bp", "glucose", "mood", "medtaken"]);
@@ -38,7 +43,16 @@
     "It does not diagnose, treat, or replace advice from a qualified health professional. " +
     "If a reading worries you or you feel unwell, contact a clinician or emergency services.";
 
-  const str = (v, max) => (typeof v === "string" ? v.replace(/\u0000/g, "").slice(0, max) : "");
+  /* Surrogate-safe truncation: never split a surrogate pair at the cap,
+     which would leave a lone surrogate in storage and in backups. */
+  const safeSlice = (v, max) => {
+    if (v.length <= max) return v;
+    let end = max;
+    const c = v.charCodeAt(end - 1);
+    if (c >= 0xd800 && c <= 0xdbff) end -= 1;
+    return v.slice(0, end);
+  };
+  const str = (v, max) => (typeof v === "string" ? safeSlice(v.replace(/\u0000/g, ""), max) : "");
   /* Strict numeric coercion: only real numbers or plain decimal strings
      (after digit normalization). Arrays, booleans, hex and exponent
      strings from a hostile backup must not silently become values. */
@@ -46,7 +60,9 @@
     if (typeof v === "number") return Number.isFinite(v) ? v : null;
     if (typeof v !== "string") return null;
     const s = normalizeDigits(v).trim();
-    return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : null;
+    /* Plain decimal spellings people actually type: 5, 5., .5, +5, -.5.
+       Hex, exponent, thousands separators and bare signs stay refused. */
+    return /^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(s) ? Number(s) : null;
   };
   const clampNum = (v, lo, hi) => {
     const n = strictNum(v);
@@ -146,9 +162,16 @@
     if (!Number.isFinite(ts) || ts < 946684800000 || ts > Date.now() + 366 * 86400000) return null;
     ts = Math.round(ts);
     const e = { id: safeId(raw.id, "e"), type, ts, note: str(raw.note, LIMITS.note) };
+    if (raw.sample === true) e.sample = true;
     const need = (field, range, required) => {
       const v = numField(raw[field], range, required !== false);
-      if (v === undefined) return false;
+      if (v === undefined) {
+        /* An invalid OPTIONAL field is omitted, not fatal: one bad pulse
+           or quality value must not drop an otherwise valid reading.
+           (The entry form still rejects typos before saving.) */
+        if (required === false) { e[field] = null; return true; }
+        return false;
+      }
       e[field] = v;
       return true;
     };
@@ -188,7 +211,13 @@
         e.medId = safeId(raw.medId, "med");
         e.name = str(raw.name, LIMITS.medName).trim();
         e.dose = str(raw.dose, LIMITS.dose);
-        e.slot = typeof raw.slot === "string" && TIME_RE.test(raw.slot) ? raw.slot : "";
+        /* Slotless/invalid-slot taken records are derived from the entry
+           time instead of kept as orphans that can never match a
+           schedule slot (and instead of being silently dropped on load). */
+        e.slot = typeof raw.slot === "string" && TIME_RE.test(raw.slot) ? raw.slot
+          : (() => { const d = new Date(ts);
+              return String(d.getHours()).padStart(2, "0") + ":" +
+                String(d.getMinutes()).padStart(2, "0"); })();
         if (!e.name) return null;
         break;
     }
@@ -204,8 +233,10 @@
       ? [...new Set(raw.times.filter((t) => typeof t === "string" && TIME_RE.test(t)))]
         .sort().slice(0, LIMITS.timesPerMed)
       : [];
-    return { id: safeId(raw.id, "med"), name, dose: str(raw.dose, LIMITS.dose).trim(),
+    const med = { id: safeId(raw.id, "med"), name, dose: str(raw.dose, LIMITS.dose).trim(),
       times, active: raw.active !== false, note: str(raw.note, LIMITS.note) };
+    if (raw.sample === true) med.sample = true;
+    return med;
   }
 
   function defaultState() {
@@ -247,16 +278,34 @@
   }
 
   /* ---- Backup export / hostile-safe import ---- */
-  function exportBackup(state, now) {
+  const utf8Bytes = (text) => (typeof TextEncoder !== "undefined"
+    ? new TextEncoder().encode(text).length : text.length);
+  /* Export with a dropped-data report: normalization caps/dedupes/drops
+     invalid rows, and the caller must be able to tell the user exactly
+     what would NOT be in the backup before saving it. Compact JSON so a
+     full 20,000-entry history stays under the unified import cap. */
+  function exportBackupReport(state, now) {
+    const rawEntries = state && Array.isArray(state.entries) ? state.entries.length : 0;
+    const rawMeds = state && Array.isArray(state.medications) ? state.medications.length : 0;
     const s = normalizeState(state);
-    return JSON.stringify({ app: "HealthForge", kind: "healthforge-backup",
+    const text = JSON.stringify({ app: "HealthForge", kind: "healthforge-backup",
       version: VERSION, exportedAt: new Date(now || Date.now()).toISOString(),
       profile: s.profile, goals: s.goals, settings: s.settings,
-      entries: s.entries, medications: s.medications }, null, 2);
+      entries: s.entries, medications: s.medications });
+    const bytes = utf8Bytes(text);
+    return { text, bytes, entries: s.entries.length,
+      medications: s.medications.length,
+      droppedEntries: Math.max(0, rawEntries - s.entries.length),
+      droppedMedications: Math.max(0, rawMeds - s.medications.length),
+      tooLarge: bytes > LIMITS.exportBytes };
+  }
+  function exportBackup(state, now) {
+    return exportBackupReport(state, now).text;
   }
   function parseBackup(text) {
-    if (typeof text !== "string" || text.length > LIMITS.importBytes) {
-      return { ok: false, error: "Backup file is missing or larger than 8 MB." };
+    if (typeof text !== "string" || text.length > LIMITS.importBytes ||
+        utf8Bytes(text) > LIMITS.importBytes) {
+      return { ok: false, error: "Backup file is missing or larger than 16 MB." };
     }
     let raw;
     try { raw = JSON.parse(text); } catch { return { ok: false, error: "That file is not valid JSON." }; }
@@ -273,9 +322,15 @@
 
   /* ---- Queries & statistics ---- */
   const entriesOf = (state, type) => state.entries.filter((e) => e.type === type);
+  /* Order-independent: a back-dated append must never become "latest"
+     just because it sits at the end of the array. Max-ts scan; on a tie
+     the later array element wins, matching a stable ts sort. */
   const latest = (state, type) => {
-    const list = entriesOf(state, type);
-    return list.length ? list[list.length - 1] : null;
+    let best = null;
+    for (const e of state.entries) {
+      if (e.type === type && (!best || e.ts >= best.ts)) best = e;
+    }
+    return best;
   };
   function dayTotals(state, key) {
     const t = { waterMl: 0, steps: 0, sleepH: 0, mood: null, count: 0 };
@@ -307,11 +362,17 @@
     const startRange = dayRange(addDaysKey(end, -(nDays - 1)));
     const sumTypes = new Set(["water", "steps", "sleep"]);
     const byDay = new Map();
+    const bestTs = new Map();
     for (const e of entriesOf(state, type)) {
       if (startRange && endRange && (e.ts < startRange.start || e.ts >= endRange.end)) continue;
       const k = dateKey(e.ts);
       const v = VALUE_OF[type](e);
-      byDay.set(k, sumTypes.has(type) ? (byDay.get(k) || 0) + v : v);
+      if (sumTypes.has(type)) byDay.set(k, (byDay.get(k) || 0) + v);
+      /* Last reading of the day by timestamp, not by array position. */
+      else if (!bestTs.has(k) || e.ts >= bestTs.get(k)) {
+        bestTs.set(k, e.ts);
+        byDay.set(k, v);
+      }
     }
     const out = [];
     for (let i = nDays - 1; i >= 0; i--) {
@@ -397,23 +458,74 @@
     return cells;
   }
   function entryTypesByDay(state) {
-    /* Entries are stored sorted by ts, so cache the current day range
-       instead of formatting a date key for every entry. */
+    /* Order-independent: key every entry by its own day, never assuming
+       the array is sorted (a back-dated append breaks run-length caches
+       that skip the containment check). */
     const map = new Map();
-    let curKey = null, curRange = null;
     for (const e of state.entries) {
-      if (!curRange || e.ts < curRange.start || e.ts >= curRange.end) {
-        curKey = dateKey(e.ts);
-        curRange = dayRange(curKey);
-      }
-      if (!map.has(curKey)) map.set(curKey, new Set());
-      map.get(curKey).add(e.type);
+      const k = dateKey(e.ts);
+      if (!map.has(k)) map.set(k, new Set());
+      map.get(k).add(e.type);
     }
     return map;
   }
 
-  /* Opt-in sample data so a new user can see charts; clearly removable. */
-  function sampleState(now) {
+  /* Opt-in sample data so a new user can see charts. Every sample entry
+     and medication carries sample:true, so it can be removed exactly
+     without touching the user's own data, profile, goals or settings. */
+  /* Legacy sample rows from before the flag carry only the exact
+     "Sample data" label; treat that label as sample too, so upgrading
+     users get Remove (not a duplicate second load). */
+  const isSampleEntry = (e) => !!e && (e.sample === true || e.note === "Sample data");
+  const isSampleMed = (m) => !!m && (m.sample === true ||
+    (m.name === "Sample vitamin" && m.note === "Sample data"));
+  function hasSampleData(state) {
+    return !!state && ((Array.isArray(state.entries) &&
+        state.entries.some(isSampleEntry)) ||
+      (Array.isArray(state.medications) &&
+        state.medications.some(isSampleMed)));
+  }
+  function removeSampleData(state) {
+    const base = normalizeState(state);
+    const entries = base.entries.filter((e) => !isSampleEntry(e));
+    const medications = base.medications.filter((m) => !isSampleMed(m));
+    return { state: { ...base, entries, medications },
+      removedEntries: base.entries.length - entries.length,
+      removedMedications: base.medications.length - medications.length };
+  }
+  /* Additive: sample rows are appended to the existing state. Profile,
+     goals and settings are preserved (only an unset height / target
+     weight is filled so BMI and the target line can show). Refuses
+     rather than evicting the user's oldest entries at the cap, and
+     refuses a second load while sample data is already present. */
+  function addSampleData(state, now) {
+    const base = normalizeState(state);
+    if (hasSampleData(base)) {
+      return { ok: false, reason: "already", state: base,
+        addedEntries: 0, addedMedications: 0 };
+    }
+    const sample = sampleState(now);
+    if (base.entries.length + sample.entries.length > LIMITS.entries ||
+        base.medications.length + sample.medications.length > LIMITS.medications) {
+      return { ok: false, reason: "full", state: base,
+        addedEntries: 0, addedMedications: 0 };
+    }
+    const merged = normalizeState({
+      profile: { heightCm: base.profile.heightCm == null
+        ? sample.profile.heightCm : base.profile.heightCm },
+      goals: { ...base.goals,
+        weightKg: base.goals.weightKg == null
+          ? sample.goals.weightKg : base.goals.weightKg },
+      settings: base.settings,
+      entries: [...base.entries, ...sample.entries],
+      medications: [...base.medications, ...sample.medications]
+    });
+    return { ok: true, reason: "added", state: merged,
+      addedEntries: sample.entries.length,
+      addedMedications: sample.medications.length };
+  }
+  function sampleState(now, existing) {
+    if (existing) return addSampleData(existing, now).state;
     const s = defaultState();
     s.profile.heightCm = 172;
     s.goals = { waterMl: 2000, steps: 8000, sleepH: 8, weightKg: 74 };
@@ -428,7 +540,8 @@
     for (let i = 29; i >= 0; i--) {
       w -= 0.07 + ((i * 37) % 5) * 0.02;
       const push = (type, ts, extra) =>
-        s.entries.push(normalizeEntry({ type, ts, note: "Sample data", ...extra }));
+        s.entries.push(normalizeEntry(
+          { type, ts, note: "Sample data", sample: true, ...extra }));
       push("weight", at(i, 7, 30), { kg: Math.round(w * 10) / 10 });
       push("water", at(i, 10), { ml: 500 + ((i * 53) % 4) * 250 });
       push("water", at(i, 16), { ml: 500 + ((i * 29) % 3) * 250 });
@@ -440,15 +553,148 @@
       push("mood", at(i, 21), { score: 2 + ((i * 19) % 4) });
     }
     s.medications = [normalizeMedication({ name: "Sample vitamin", dose: "1 tablet",
-      times: ["08:00", "20:00"], active: true, note: "Sample data" })];
+      times: ["08:00", "20:00"], active: true, note: "Sample data", sample: true })];
     return normalizeState(s);
+  }
+
+
+  /* Save a text file through the real platform path and report what
+     actually happened. Android WebView has no blob-download handling, so
+     a[download] there silently saves nothing: never use it when a native
+     shell is present without a save bridge, and never toast success
+     before the native save/share/download really completed.
+     Result: {ok, cancelled, busy, unconfirmed, reason}. Native outcome
+     codes: "saved" | "cancelled" | "failed" | "too-large" | "busy"
+     (legacy booleans still accepted); a write failure is never reported
+     as a user cancellation. A native save that never reports back
+     settles as an unconfirmed timeout instead of hanging busy forever. */
+  let nativeSavePending = null;
+  let capacitorSaveBusy = false;
+  let capacitorExportSeq = 0;
+  function saveTextFile(env, name, mime, text) {
+    env = env || {};
+    const win = env.window || {};
+    if (typeof text !== "string") return Promise.resolve({ ok: false, reason: "failed" });
+    if (utf8Bytes(text) > LIMITS.saveBytes) {
+      return Promise.resolve({ ok: false, reason: "too-large" });
+    }
+    const setT = env.setTimeout || setTimeout;
+    const clearT = env.clearTimeout || clearTimeout;
+    const timeoutMs = env.saveTimeoutMs == null ? 300000 : env.saveTimeoutMs;
+    let bridge = null;
+    if (win.ArjoNativeSave && typeof win.ArjoNativeSave.saveText === "function") bridge = win.ArjoNativeSave;
+    else if (win.HealthForgeNative && typeof win.HealthForgeNative.saveText === "function") bridge = win.HealthForgeNative;
+
+    if (bridge) {
+      if (nativeSavePending || capacitorSaveBusy) return Promise.resolve({ ok: false, busy: true, reason: "busy" });
+      return new Promise((resolve) => {
+        let timer = 0;
+        /* Identity-checked settle: a late callback from an earlier save
+           must never settle a later save as saved. */
+        const settle = (result) => {
+          if (nativeSavePending !== settle) return;
+          nativeSavePending = null;
+          if (timer) clearT(timer);
+          resolve(result);
+        };
+        nativeSavePending = settle;
+        if (timeoutMs > 0) {
+          timer = setT(() => settle(
+            { ok: false, unconfirmed: true, reason: "timeout" }), timeoutMs);
+        }
+        win.__healthforgeSaved = (outcome) => {
+          if (outcome === true || outcome === "saved" || outcome === "ok") {
+            settle({ ok: true, reason: "native" });
+          } else if (outcome === "cancelled" || outcome === "canceled") {
+            settle({ ok: false, cancelled: true, reason: "cancelled" });
+          } else if (outcome === "too-large") {
+            settle({ ok: false, reason: "too-large" });
+          } else if (outcome === "busy") {
+            settle({ ok: false, busy: true, reason: "busy" });
+          } else {
+            /* "failed", legacy false, or anything unknown: a failure,
+               never disguised as the user cancelling. */
+            settle({ ok: false, reason: "failed" });
+          }
+        };
+        try {
+          const r = bridge.saveText(name, mime, text);
+          if (r && typeof r.then === "function") r.then((v) => {
+            if (v && (v.canceled || v.cancelled)) settle({ ok: false, cancelled: true, reason: "cancelled" });
+            else if (v && v.ok === false) settle({ ok: false, reason: "failed" });
+            else settle({ ok: true, reason: "native" });
+          }, () => settle({ ok: false, reason: "failed" }));
+          else if (r === false) settle({ ok: false, reason: "failed" });
+          else if (r && typeof r === "object" && (r.canceled || r.cancelled))
+            settle({ ok: false, cancelled: true, reason: "cancelled" });
+          else if (r && typeof r === "object" && r.ok === false)
+            settle({ ok: false, reason: "failed" });
+          else if (r && typeof r === "object" && r.ok === true)
+            settle({ ok: true, reason: "native" });
+          /* Otherwise callback-driven: wait, never guess the outcome. */
+        } catch (e) { settle({ ok: false, reason: "failed" }); }
+      });
+    }
+    const plugins = win.Capacitor && win.Capacitor.Plugins;
+    if (plugins && plugins.Filesystem && plugins.Share) {
+      if (capacitorSaveBusy || nativeSavePending) return Promise.resolve({ ok: false, busy: true, reason: "busy" });
+      capacitorSaveBusy = true;
+      const fs = plugins.Filesystem, share = plugins.Share;
+      let uri = null, written = false;
+      const unique = Date.now().toString(36) + "-" + (++capacitorExportSeq).toString(36) +
+        "-" + Math.random().toString(36).slice(2, 8);
+      const cacheName = /\.[^.]+$/.test(name)
+        ? name.replace(/\.[^.]+$/, "-" + unique + "$&") : name + "-" + unique;
+      const cleanupNow = () => (!written || !fs.deleteFile)
+        ? Promise.resolve()
+        : Promise.resolve(fs.deleteFile({ path: cacheName, directory: "CACHE" })).catch(() => {});
+      /* Recipient may read the URI lazily and Android can report cancel
+         after a target was picked: keep the CACHE copy for a grace
+         period after success/cancel, delete at once only on failure. */
+      const cleanupLater = () => { (env.setTimeout || setTimeout)(() => cleanupNow(), 60000); };
+      const finish = (result) => { capacitorSaveBusy = false; return result; };
+      const chain = Promise.resolve()
+        .then(() => fs.writeFile({ path: cacheName, data: text, directory: "CACHE", encoding: "utf8" }))
+        .then((w) => {
+          written = true; uri = w && w.uri;
+          if (!uri) throw new Error("no uri");
+          return share.share({ title: name, dialogTitle: "Save " + name, files: [uri] });
+        })
+        .then(() => { cleanupLater(); return finish({ ok: true, reason: "share" }); })
+        .catch((e) => {
+          const cancelled = /cancel|abort/i.test(String((e && (e.message || e.code)) || e || ""));
+          if (cancelled) { cleanupLater(); return finish({ ok: false, cancelled: true, unconfirmed: true, reason: "cancelled" }); }
+          return cleanupNow().then(() => finish({ ok: false, reason: "failed" }));
+        });
+      if (!(timeoutMs > 0)) return chain;
+      return Promise.race([chain, new Promise((resolve) => {
+        setT(() => resolve(finish(
+          { ok: false, unconfirmed: true, reason: "timeout" })), timeoutMs);
+      })]);
+    }
+    if (win.HealthForgeNative || win.ArjNative || win.ArjoNativeSave || win.Capacitor) {
+      /* Native shell without a working save path: a blob download would
+         save nothing, so fail honestly instead of faking success. */
+      return Promise.resolve({ ok: false, reason: "no-native-save" });
+    }
+    try {
+      const blob = new env.Blob([text], { type: mime + ";charset=utf-8" });
+      const url = env.URL.createObjectURL(blob);
+      const a = env.document.createElement("a");
+      a.href = url; a.download = name;
+      env.document.body.appendChild(a); a.click(); a.remove();
+      (env.setTimeout || setTimeout)(() => env.URL.revokeObjectURL(url), 4000);
+      return Promise.resolve({ ok: true, reason: "download" });
+    } catch (e) { return Promise.resolve({ ok: false, reason: "failed" }); }
   }
 
   return { VERSION, LIMITS, TYPES, TYPE_LABEL, RANGES, SUPPORT_CONFIG, FEATURES,
     DISCLAIMER, uid, normalizeDigits, fmtNum, fmtDate, fmtTime, fmtMonth,
     dateKey, keyToTs, addDaysKey, dayRange, entriesOnDay, kgToLb, lbToKg, mlToOz, ozToMl, cmToIn,
     bmi, bmiCategory, normalizeEntry, normalizeMedication, defaultState,
-    normalizeState, exportBackup, parseBackup, entriesOf, latest, dayTotals,
-    dailySeries, trendStats, movingAverage, streakDays, goalProgress,
-    medSchedule, calendarMatrix, entryTypesByDay, sampleState };
+    normalizeState, exportBackup, exportBackupReport, parseBackup, entriesOf,
+    latest, dayTotals, dailySeries, trendStats, movingAverage, streakDays,
+    goalProgress, saveTextFile, strictNum, safeSlice, utf8Bytes,
+    medSchedule, calendarMatrix, entryTypesByDay, sampleState,
+    hasSampleData, addSampleData, removeSampleData };
 });

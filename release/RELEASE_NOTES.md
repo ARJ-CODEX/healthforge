@@ -12,4 +12,3 @@ Private, local-only health tracking by A.R.J. No account, no cloud, no internet 
 - Hardened Android shell: predictive back, WebView lifecycle teardown, file-chooser callback cleanup, state-restore fallback, and runtime-only asset whitelist.
 - Back law: Back on the main screen asks Stay/Exit; unsaved edits ask Discard/Keep editing instead of being lost silently.
 - Signed with the A.R.J Android release key. Android only.
-- Official downloads: https://github.com/ARJ-CODEX/healthforge/releases (tag `v1.0.1`). Verify assets against `SHA256SUMS`.

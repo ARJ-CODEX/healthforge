@@ -2,7 +2,7 @@
 (function (root) {
   "use strict";
   root.HealthForgeGuide = [
-    { title: "Download", body: ["Current version: 1.0.1 (2026-12-17)", "Official downloads: GitHub Releases: https://github.com/ARJ-CODEX/healthforge/releases (tag v1.0.1)", "Version 1.0.1 is a native Android release by A.R.J. Download HealthForge-1.0.1-android.apk from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.", "Verify before installing", "Download only from the official GitHub Releases page above. Verify the SHA-256 checksum of every downloaded asset against SHA256SUMS published with this release before installing; checksum verification does not replace code signing. No Pro checkout, sponsor link, crypto gateway, or wallet address is configured in this release, and no payment is taken in the app. The free version is complete. See CHANGELOG.md for version history and update notes. Back up or export your data before updating when the app provides an export option."] },
+    { title: "Download", body: ["Current version: 1.0.1 (2026-12-23)", "Official downloads: GitHub Releases: https://github.com/ARJ-CODEX/healthforge/releases (tag v1.0.1)", "Version 1.0.1 is a native Android release by A.R.J. Download HealthForge-1.0.1-android.apk from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.", "Verify before installing", "Download only from the official GitHub Releases page above. Verify the SHA-256 checksum of every downloaded asset against SHA256SUMS published with this release before installing; checksum verification does not replace code signing. No Pro checkout, sponsor link, crypto gateway, or wallet address is configured in this release, and no payment is taken in the app. The free version is complete. See CHANGELOG.md for version history and update notes. Back up or export your data before updating when the app provides an export option."] },
     { title: "Start in one minute", body: [
       "Open Today and tap + (top right) or any quick-add card to record water, weight, sleep, steps, heart rate, blood pressure, glucose, or mood.",
       "Set your height and daily goals in More, then Goals & profile, so BMI and the goal rings can be calculated.",
@@ -23,7 +23,8 @@
       "Numbers and dates always use English (en-US) formatting, even on Persian or Arabic locale devices. Persian and Arabic digits you type are converted to English digits."] },
     { title: "Medications and reminders", body: [
       "Add medications in More, then Medications: name, dose, and up to 8 daily times. Mark each slot taken from Today or the Medications screen.",
-      "Honest limit: reminders appear inside the app. If you enable notifications in More, then Settings, HealthForge can also post a system notification while the app is open, if you grant notification permission.",
+      "Medication notifications keep the medication name and dose off the lock screen, and tapping a notification opens HealthForge. Screenshots and screen recording are blocked while HealthForge is open.",
+      "Honest limit: reminders appear inside the app. If you enable notifications in More, then Settings, HealthForge can also post a system notification while the app is open, if you grant notification permission. The setting reflects the real system permission: if permission is denied, notifications turn off and in-app reminders still work.",
       "This Android shell cannot guarantee background alarms when the app is closed or the phone restarts. For critical medication, also set a phone alarm or use a dedicated reminder app, and follow your clinician's instructions."] },
     { title: "Trends and calendar", body: [
       "Trends draws an animated chart for each metric over 7, 30, or 90 days, with average, lowest, highest, and change. Water, steps, and sleep are daily totals; other metrics show the last reading of each day.",
@@ -35,12 +36,13 @@
       "Reduced motion turns off animations. HealthForge also respects your phone's system reduced-motion setting."] },
     { title: "Backup, import, and privacy", body: [
       "Export a backup in More, then Backup & data. The JSON file contains your entries, medications, goals, and settings. Keep it somewhere private; anyone with the file can read your health log.",
-      "Import replaces all current data with the backup after confirmation. Invalid or hostile entries inside a file are dropped, and files over 8 MB are refused.",
+      "Import replaces all current data with the backup after confirmation. Invalid or hostile entries inside a file are dropped and reported, and files over 16 MB are refused. Export uses the same 16 MB limit, so an exported backup can always be imported back; anything that would be left out is reported before saving.",
       "HealthForge requests no internet permission and sends nothing anywhere. Deleting the app deletes its data, so export a backup first if you want to keep it.",
       "Erase all data in Backup & data removes everything from this phone after a double confirmation. This cannot be undone."] },
     { title: "Sample data", body: [
-      "On an empty dashboard you can load 30 days of clearly labelled sample data to explore charts and the calendar.",
-      "Sample entries carry a 'Sample data' note. Erase all data when you are ready to start your own log."] },
+      "On an empty dashboard, or in More, then Backup & data, you can add 30 days of clearly labelled sample data to explore charts and the calendar.",
+      "Sample data is added alongside your own data and never replaces your profile, goals, or settings. Sample entries carry a 'Sample data' note and a sample flag.",
+      "Remove exactly the sample entries and sample medication any time with Remove sample data in More, then Backup & data. Your own data is kept."] },
     { title: "Pro and sponsor", body: [
       "Every tracking feature in this release is free and complete. A Pro tier and sponsor or crypto payment path are planned architecture only.",
       "No checkout is configured in this build, so HealthForge will never ask for payment details or wallet addresses here. Beware of copies that do."] },
@@ -48,7 +50,7 @@
       "A value was refused: check the unit and range shown under the field, for example blood pressure diastolic must be lower than systolic.",
       "BMI is missing: save your height in Goals & profile and log a weight.",
       "A reminder did not appear: open the app to see due slots, enable notifications in Settings, and keep a phone alarm for critical medication; background alarms are not guaranteed by this shell.",
-      "Import failed: use a backup exported by HealthForge version 1, under 8 MB, and do not edit its structure by hand.",
+      "Import failed: use a backup exported by HealthForge version 1, under 16 MB, and do not edit its structure by hand.",
       "Data looks empty after reinstalling: app data is removed with the app. Import your exported backup to restore it."] },
     { title: "About", body: [
       "HealthForge is part of the FORGE family by A.R.J. Project home: github.com/ARJ-CODEX.",
