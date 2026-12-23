@@ -1,6 +1,6 @@
 # HealthForge User Guide
 
-**Current version:** 1.0.1 (2026-12-23) · **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/healthforge/releases) (tag `v1.0.1`)
+**Current version:** 1.0.2 (2026-12-24) · **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/healthforge/releases) (tag `v1.0.2`)
 
 HealthForge for Android, by A.R.J. Private, local-only health tracking:
 water, weight and BMI, sleep, steps and activity, heart rate, blood

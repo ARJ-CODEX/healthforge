@@ -1,4 +1,4 @@
-# HealthForge 1.0.1 for Android
+# HealthForge 1.0.2 for Android
 
 Private, local-only health tracking by A.R.J. No account, no cloud, no internet permission.
 
@@ -11,4 +11,5 @@ Private, local-only health tracking by A.R.J. No account, no cloud, no internet 
 - English (en-US) numerals and dates on every device locale.
 - Hardened Android shell: predictive back, WebView lifecycle teardown, file-chooser callback cleanup, state-restore fallback, and runtime-only asset whitelist.
 - Back law: Back on the main screen asks Stay/Exit; unsaved edits ask Discard/Keep editing instead of being lost silently.
+- Hardening: additive removable sample data, correct back-dated ordering, unified backup limits with verified imports, honest export outcomes, and build-time asset verification.
 - Signed with the A.R.J Android release key. Android only.
