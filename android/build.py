@@ -15,7 +15,7 @@ JAR = NB / "toolchain/android-sdk/platforms/android-35/android.jar"
 JDK = NB / "toolchain/jdk21"
 SIGN = ROOT / "native-signing"
 EXPECTED = "9aa27638b892a5b50a9501d4039a158b54abbb75e5b633234c76dacfa7e9afdc"
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 PKG = "com.arj.healthforge"
 import os
 env = dict(os.environ, JAVA_HOME=str(JDK),
@@ -25,7 +25,7 @@ env = dict(os.environ, JAVA_HOME=str(JDK),
 ASSETS = ["index.html", "style.css", "core.js", "app.js", "guide.js",
           "locale-en.js", "manifest.webmanifest", "icon.svg", "icon-192.png",
           "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png",
-          "favicon.ico", "GUIDE.md", "LICENSE"]
+          "favicon.ico", "GUIDE.md", "LICENSE", "arj-home.webp", "arj-donate.webp"]
 
 def run(cmd, **kw):
     subprocess.run([str(c) for c in cmd], check=True, env=env, **kw)
@@ -113,7 +113,7 @@ def main():
     pkg_info = re.search(
         r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'",
         badging).groups()
-    assert pkg_info == (PKG, "10002", VERSION), pkg_info
+    assert pkg_info == (PKG, "10003", VERSION), pkg_info
     final_dex = {c for c in dex_classes(dest)
                  if c.startswith("L" + PKG.replace(".", "/") + "/")}
     assert final_dex == expected, (final_dex, expected)
@@ -129,7 +129,7 @@ def main():
 
     notes = out_dir / "RELEASE_NOTES.md"
     notes.write_text(
-        "# HealthForge 1.0.2 for Android\n\n"
+        "# HealthForge 1.0.3 for Android\n\n"
         "Private, local-only health tracking by A.R.J. No account, no cloud, "
         "no internet permission.\n\n"
         "- Today dashboard with animated water, steps, and sleep goal rings; "
@@ -151,6 +151,12 @@ def main():
         "- Back law: Back on the main screen asks Stay/Exit; unsaved edits ask "
         "Discard/Keep editing instead of being lost silently.\n"
         "- Hardening: additive removable sample data, correct back-dated ordering, unified backup limits with verified imports, honest export outcomes, and build-time asset verification.\n"
+        "- A.R.J link icons: GitHub, apps home "
+        "(https://arj-apps.pages.dev), and coffee donate "
+        "(https://arj-donate.pages.dev) circular icons with the updated "
+        "padded apps-home artwork and © A.R.J (no year). No Pro checkout "
+        "is configured in this release, and no payment is taken in the "
+        "app; the free version is complete.\n"
         "- Signed with the A.R.J Android release key. Android only.\n")
     sums = out_dir / "SHA256SUMS"
     sums.write_text("".join(

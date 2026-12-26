@@ -2,7 +2,7 @@
 (function (root) {
   "use strict";
   root.HealthForgeGuide = [
-    { title: "Download", body: ["Current version: 1.0.2 (2026-12-24)", "Official downloads: GitHub Releases: https://github.com/ARJ-CODEX/healthforge/releases (tag v1.0.2)", "Version 1.0.2 is a native Android release by A.R.J. Download HealthForge-1.0.2-android.apk from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.", "Verify before installing", "Download only from the official GitHub Releases page above. Verify the SHA-256 checksum of every downloaded asset against SHA256SUMS published with this release before installing; checksum verification does not replace code signing. No Pro checkout, sponsor link, crypto gateway, or wallet address is configured in this release, and no payment is taken in the app. The free version is complete. See CHANGELOG.md for version history and update notes. Back up or export your data before updating when the app provides an export option."] },
+    { title: "Download", body: ["Current version: 1.0.3 (2026-12-26)", "Official downloads: GitHub Releases: https://github.com/ARJ-CODEX/healthforge/releases (tag v1.0.3)", "Version 1.0.3 is a native Android release by A.R.J. Download HealthForge-1.0.3-android.apk from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.", "Verify before installing", "Download only from the official GitHub Releases page above. Verify the SHA-256 checksum of every downloaded asset against SHA256SUMS published with this release before installing; checksum verification does not replace code signing. No Pro checkout is configured in this release, and no payment is taken in the app. To support A.R.J, use the coffee icon in the app, which opens the official donate page: https://arj-donate.pages.dev. The free version is complete. See CHANGELOG.md for version history and update notes. Back up or export your data before updating when the app provides an export option."] },
     { title: "Start in one minute", body: [
       "Open Today and tap + (top right) or any quick-add card to record water, weight, sleep, steps, heart rate, blood pressure, glucose, or mood.",
       "Set your height and daily goals in More, then Goals & profile, so BMI and the goal rings can be calculated.",
@@ -44,8 +44,8 @@
       "Sample data is added alongside your own data and never replaces your profile, goals, or settings. Sample entries carry a 'Sample data' note and a sample flag.",
       "Remove exactly the sample entries and sample medication any time with Remove sample data in More, then Backup & data. Your own data is kept."] },
     { title: "Pro and sponsor", body: [
-      "Every tracking feature in this release is free and complete. A Pro tier and sponsor or crypto payment path are planned architecture only.",
-      "No checkout is configured in this build, so HealthForge will never ask for payment details or wallet addresses here. Beware of copies that do."] },
+      "Every tracking feature in this release is free and complete. A Pro tier is planned architecture only.",
+      "No Pro checkout is configured in this build, so HealthForge will never ask for payment details here. Beware of copies that do. To support A.R.J, tap the coffee icon — it opens the official donate page."] },
     { title: "Troubleshooting", body: [
       "A value was refused: check the unit and range shown under the field, for example blood pressure diastolic must be lower than systolic.",
       "BMI is missing: save your height in Goals & profile and log a weight.",
@@ -53,7 +53,7 @@
       "Import failed: use a backup exported by HealthForge version 1, under 16 MB, and do not edit its structure by hand.",
       "Data looks empty after reinstalling: app data is removed with the app. Import your exported backup to restore it."] },
     { title: "About", body: [
-      "HealthForge is part of the FORGE family by A.R.J. Project home: github.com/ARJ-CODEX.",
+      "HealthForge is part of the FORGE family by A.R.J.",
       "Copyright (c) A.R.J. All rights reserved. See the LICENSE file in the project for the proprietary A.R.J license."] },
     { title: "Back button", body: [
       "Pressing Android Back on the main screen asks Stay or Exit before HealthForge closes.",

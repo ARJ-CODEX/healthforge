@@ -30,7 +30,7 @@
     sys: [50, 300], dia: [30, 200], pulse: [25, 240],
     mgdl: [20, 900], score: [1, 5], heightCm: [80, 260]
   });
-  const SUPPORT_CONFIG = Object.freeze({ checkoutUrl: "", sponsorUrl: "",
+  const SUPPORT_CONFIG = Object.freeze({ checkoutUrl: "", sponsorUrl: "https://arj-donate.pages.dev",
     crypto: Object.freeze({ enabled: false, provider: "", wallets: Object.freeze([]) }) });
   const FEATURES = Object.freeze([
     { id: "dashboard", tier: "free", label: "Health dashboard with daily goal rings" },

@@ -1,11 +1,10 @@
 # HealthForge User Guide
 
-**Current version:** 1.0.2 (2026-12-24) · **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/healthforge/releases) (tag `v1.0.2`)
+**Current version:** 1.0.3 (2026-12-26) · **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/healthforge/releases) (tag `v1.0.3`)
 
 HealthForge for Android, by A.R.J. Private, local-only health tracking:
 water, weight and BMI, sleep, steps and activity, heart rate, blood
-pressure, glucose, mood, and medication reminders. Project home:
-github.com/ARJ-CODEX.
+pressure, glucose, mood, and medication reminders.
 
 ## Important: not medical advice
 
@@ -106,10 +105,9 @@ respecting the system setting), and in-app reminder notifications.
 
 ## Pro and sponsor
 
-Every tracking feature in this release is free and complete. A Pro tier and
-sponsor or crypto payment path are planned architecture only; no checkout
-is configured, so this build never asks for payment details or wallet
-addresses. Beware of copies that do.
+Every tracking feature in this release is free and complete. A Pro tier is
+planned architecture only; no Pro checkout is configured, so this build
+never asks for payment details. Beware of copies that do. To support A.R.J, tap the coffee icon — it opens the official donate page.
 
 ## Troubleshooting
 

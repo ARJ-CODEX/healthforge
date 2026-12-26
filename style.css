@@ -20,8 +20,13 @@ body{margin:0;background:
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible{
   outline:3px solid var(--gold);outline-offset:2px}
-#app{max-width:760px;margin:0 auto;min-height:100dvh;display:flex;flex-direction:column}
-#topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:12px;
+html,body{height:100%}
+body{overflow:hidden}
+/* Shell is exactly 100dvh, #main is the only scroller and ends
+   above the in-flow tab bar, so it can never float over cards/text
+   at any scroll position. */
+#app{max-width:760px;margin:0 auto;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+#topbar{flex:0 0 auto;display:flex;align-items:center;gap:12px;
   padding:calc(12px + env(safe-area-inset-top)) 16px 12px;
   background:rgba(11,11,15,.92);backdrop-filter:blur(10px);
   border-bottom:1px solid var(--line)}
@@ -36,10 +41,10 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .icon-btn:active{transform:scale(.93)}
 .icon-btn.accent{background:linear-gradient(145deg,#d81b26,#a80e17);color:#fff6ea;
   border-color:#7d0f16;font-size:26px;font-weight:700;box-shadow:0 8px 20px rgba(232,35,46,.35)}
-#main{flex:1;padding:16px 16px calc(var(--tabbar-h) + 28px)}
+#main{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:16px}
 .view{animation:viewIn .32s ease both}
 @keyframes viewIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
-#tabbar{position:fixed;left:50%;transform:translateX(-50%);bottom:0;z-index:20;width:min(760px,100%);
+#tabbar{flex:0 0 auto;width:100%;
   height:calc(var(--tabbar-h) + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom);
   display:grid;grid-template-columns:repeat(5,1fr);background:rgba(13,13,19,.96);
   border-top:1px solid var(--line);backdrop-filter:blur(10px)}
@@ -143,14 +148,14 @@ input[type="checkbox"]{width:22px;height:22px;accent-color:var(--red);vertical-a
   background:linear-gradient(170deg,#1c1c27,#101017 60%);border-right:1px solid var(--line);
   box-shadow:var(--shadow);padding:18px 16px calc(18px + env(safe-area-inset-bottom));
   transform:translateX(-105%);transition:transform .34s cubic-bezier(.22,1,.36,1);
-  display:flex;flex-direction:column;overflow:auto;visibility:hidden}
+  display:flex;flex-direction:column;overflow:hidden;visibility:hidden}
 #drawer.open{transform:none;visibility:visible}
 .drawer-head{display:flex;align-items:center;gap:12px;padding-bottom:14px;border-bottom:1px solid var(--line)}
 .drawer-head .grow{flex:1;min-width:0}
 .drawer-head strong{font-size:19px}
 .drawer-head strong em{color:var(--gold);font-style:normal}
 .drawer-head small{display:block;color:var(--muted)}
-#drawerNav{padding:10px 0;flex:1}
+#drawerNav{padding:10px 0;flex:1;min-height:0;overflow-y:auto}
 .drawer-item{display:flex;align-items:center;gap:14px;width:100%;text-align:left;
   padding:13px 12px;border-radius:14px;font-weight:700;min-height:52px;
   transition:background .15s ease,transform .15s ease}
@@ -159,7 +164,7 @@ input[type="checkbox"]{width:22px;height:22px;accent-color:var(--red);vertical-a
 .drawer-item.active{background:linear-gradient(145deg,#2a2110,#1d1708);color:var(--gold);
   box-shadow:inset 3px 0 0 var(--red)}
 .drawer-item small{display:block;color:var(--muted);font-weight:500;font-size:12.5px}
-.drawer-foot{color:var(--muted);font-size:12.5px;border-top:1px solid var(--line);padding-top:12px;margin:0}
+.drawer-foot{flex:0 0 auto;color:var(--muted);font-size:12.5px;border-top:1px solid var(--line);padding-top:12px;margin:0}
 #sheetScrim{position:fixed;inset:0;background:rgba(4,4,7,.72);z-index:40;animation:fadeIn .2s ease}
 @keyframes fadeIn{from{opacity:0}to{opacity:1}}
 #sheet{position:fixed;left:50%;transform:translateX(-50%);bottom:0;z-index:41;
@@ -170,7 +175,7 @@ input[type="checkbox"]{width:22px;height:22px;accent-color:var(--red);vertical-a
 @keyframes sheetIn{from{transform:translate(-50%,60px);opacity:0}to{transform:translate(-50%,0);opacity:1}}
 .sheet-head{display:flex;align-items:center;gap:12px;margin-bottom:14px}
 .sheet-head h2{flex:1;margin:0;font-size:20px;min-width:0;overflow-wrap:anywhere}
-#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--tabbar-h) + 18px);z-index:60;
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 16px);z-index:60;
   background:linear-gradient(145deg,var(--gold),var(--gold2));color:#1c1305;font-weight:800;
   padding:12px 18px;border-radius:999px;box-shadow:var(--shadow);max-width:92vw;text-align:center;
   animation:toastIn .3s cubic-bezier(.22,1.4,.36,1)}
@@ -234,3 +239,18 @@ button.metric{text-align:left;width:100%}
 .drawer-icon{border-radius:13px}
 
 [hidden]{display:none!important}
+
+/* A.R.J links: GitHub, apps home, donate — menu-only. The tab bar
+   already fills the bottom of the screen, so no footer bar is
+   stacked above it; the one icon set lives in the drawer footer
+   and #main reclaims the old strip. Toast sits above the tab bar. */
+.arj-links{--ease:cubic-bezier(.22,.9,.28,1);display:flex;align-items:center;justify-content:center;gap:14px}
+.arj-links a{width:46px;height:46px;flex:none;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#f6d365;background:linear-gradient(160deg,#23232f,#101016);border:1px solid rgba(232,183,58,.55);box-shadow:0 8px 20px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,240,190,.28);transition:transform .18s var(--ease),border-color .18s}
+.arj-links a:hover{transform:translateY(-2px) scale(1.04);border-color:#e01e2b}
+.arj-links a:active{transform:scale(.93)}
+.arj-links svg{width:25px;height:25px;fill:currentColor}
+.arj-links img{width:100%;height:100%;object-fit:cover;display:block}
+.drawer-foot .arj-links{margin:14px 0 2px}
+.drawer-foot .foot-note{margin:10px 0 0;text-align:center}
+@media(prefers-reduced-motion:reduce){.arj-links a{transition:none}}
+.arj-copy{margin:5px 0 0;text-align:center;color:#aa9c78;font-size:11px;letter-spacing:.4px}

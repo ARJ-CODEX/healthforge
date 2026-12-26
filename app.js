@@ -1326,15 +1326,14 @@
           class="about-icon">
         <h3 class="about-name">HealthForge</h3>
         <p class="muted flush">FORGE family · by A.R.J · Android</p>
-        <p class="muted small">github.com/ARJ-CODEX</p>
       </div>
       <h3>Free in this release</h3>
       ${Core.FEATURES.map((f) => `<div class="list-row"><span aria-hidden="true">◆</span>
         <div class="grow">${esc(f.label)}</div><span class="badge">Free</span></div>`).join("")}
       <h3>Pro & sponsor</h3>
-      <p>A Pro tier and sponsor or crypto payment path are planned architecture only.
-        No checkout is configured in this build, so HealthForge will never ask for payment
-        details or wallet addresses here. Every tracking feature above stays free and complete.</p>
+      <p>A Pro tier is planned architecture only. No Pro checkout is configured in
+        this build, so HealthForge will never ask for payment details here. Every
+        tracking feature above stays free and complete. To support A.R.J, tap the coffee icon — it opens the official donate page.</p>
       <div class="disclaimer" role="note"><strong>Not medical advice.</strong> ${esc(Core.DISCLAIMER)}</div>
       <p class="muted small">Copyright (c) A.R.J. All rights reserved. Proprietary A.R.J
         license; see LICENSE in the project. Your data stays on this phone: no account,
