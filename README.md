@@ -1,11 +1,11 @@
 # HealthForge
 
-Private, local-only health tracking for Android, by A.R.J. Part of the
+Private, local-only health tracking for Android. Part of the
 FORGE family.
 
 Track water, weight and BMI, sleep, steps and activity, heart rate, blood
-pressure, glucose, and mood; keep a medication list with in-app due
-reminders; and see animated trend charts and a history calendar. No
+pressure, glucose, and mood; keep a medication list with refill and
+adherence tracking; export a clinician report or CSV; and see animated trend charts and a history calendar. No
 account, no cloud, no internet permission: your health log stays on your
 phone unless you export a backup yourself.
 
@@ -16,11 +16,11 @@ phone unless you export a backup yourself.
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.3 (2026-12-26)
+**Current version:** 1.0.5 (2026-12-27)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/healthforge/releases) (tag `v1.0.3`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/healthforge/releases) (tag `v1.0.5`)
 
-Version 1.0.3 is a native Android release by A.R.J. Download `HealthForge-1.0.3-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
+Version 1.0.5 is a native Android release. Download `HealthForge-1.0.5-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
 
 ### Verify before installing
 
@@ -39,8 +39,16 @@ Back inside HealthForge works immediately: it closes the open panel, sheet, or v
 - Today dashboard with animated water, steps, and sleep goal rings
 - Quick-add logs for eight metrics, with notes and back-dating
 - Weight with BMI from saved height; metric and imperial units
-- Medication schedule with taken tracking, in-app due reminders, optional
-  system notifications while open, and honest background-alarm limits
+- Medication schedule with taken tracking, refill supply tracking with a
+  refill-by estimate, 30-day adherence percentage, missed-dose history,
+  in-app due reminders, optional system notifications while open, and
+  honest background-alarm limits
+- Clinician report for a chosen date range and metrics (print / save PDF,
+  printable file) plus CSV export with spreadsheet-formula guarding
+- Custom metrics (your name, unit, and plausible range) in quick add,
+  trends, report, and CSV
+- Plain-language correlation insights that stay silent until 14 paired
+  days exist and never claim cause
 - Animated canvas trend charts (7/30/90 days) with statistics
 - History calendar and filterable log
 - Backup export/import (hostile-safe), erase-all, opt-in sample data

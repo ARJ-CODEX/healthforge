@@ -21,7 +21,8 @@ const at = (y, mo, d, h, mi) => new Date(y, mo, d, h, mi || 0).getTime();
 
 function browserEnv(win, extra) {
   let clicked = null;
-  const env = { window: win, Blob, URL, setTimeout, clearTimeout,
+  const env = { window: win, Blob, URL, clearTimeout,
+    setTimeout: (fn, ms) => ms > 1000 ? 0 : setTimeout(fn, ms),
     document: { createElement: () =>
         (clicked = { click() { this.clicked = true; }, remove() {} }),
       body: { appendChild() {} } }, ...(extra || {}) };
@@ -68,23 +69,22 @@ test("F2/F3 sample is additive, flagged, and exactly removable", () => {
   assert.equal(Core.hasSampleData(back.state), true);
   assert.deepEqual(
     Core.removeSampleData(back.state).state.entries.map((e) => e.id), ["u1"]);
-  // Unset height/target are filled for the demo; set values are not.
+  // Sample load never writes fake height/target into profile/goals.
   const fresh = Core.addSampleData(Core.defaultState(), now);
-  assert.equal(fresh.state.profile.heightCm, 172);
-  assert.equal(fresh.state.goals.weightKg, 74);
-  // Legacy unflagged sample rows (exact label only) are detected and
-  // removed, and block a duplicate second load after upgrading.
+  assert.equal(fresh.state.profile.heightCm, null);
+  assert.equal(fresh.state.goals.weightKg, null);
+  // Unflagged rows carrying only the "Sample data" note are treated as
+  // the user's own data: never removed (Qwen B2).
   const legacy = Core.normalizeState({
     entries: [{ id: "old1", type: "water", ts: now, ml: 250,
         note: "Sample data" },
       { id: "u2", type: "water", ts: now, ml: 500, note: "mine" }],
     medications: [{ id: "oldm", name: "Sample vitamin", note: "Sample data",
       times: ["08:00"] }] });
-  assert.equal(Core.hasSampleData(legacy), true);
-  assert.equal(Core.addSampleData(legacy, now).reason, "already");
+  assert.equal(Core.hasSampleData(legacy), false);
   const legacyRemoved = Core.removeSampleData(legacy);
-  assert.deepEqual(legacyRemoved.state.entries.map((e) => e.id), ["u2"]);
-  assert.equal(legacyRemoved.state.medications.length, 0);
+  assert.deepEqual(legacyRemoved.state.entries.map((e) => e.id), ["old1", "u2"]);
+  assert.equal(legacyRemoved.state.medications.length, 1);
   // At the entry cap, sample load refuses instead of evicting user rows.
   const full = Core.normalizeState({ entries: Array.from(
     { length: Core.LIMITS.entries }, (_, i) =>
@@ -196,13 +196,17 @@ test("F7/F20 native outcome codes, failure is not cancellation, timeout", async 
     win.__healthforgeSaved(outcome);
     assert.deepEqual(await p, expected, String(outcome));
   }
-  // No callback at all: unconfirmed timeout, busy guard released,
-  // and a late callback cannot settle the next save.
+  // No callback at all: unconfirmed timeout; the late callback is
+  // consumed by a sink and cannot settle the next save (Qwen B4).
   const win = { HealthForgeNative: { saveText: () => {} } };
   const timed = await Core.saveTextFile(
     browserEnv(win, { saveTimeoutMs: 20 }).env, "x.json",
     "application/json", "{}");
   assert.deepEqual(timed, { ok: false, unconfirmed: true, reason: "timeout" });
+  const busyNext = await Core.saveTextFile(browserEnv(win).env, "y.json",
+    "application/json", "{}");
+  assert.equal(busyNext.busy, true);
+  win.__healthforgeSaved("saved"); // late callback, consumed
   const next = Core.saveTextFile(browserEnv(win).env, "y.json",
     "application/json", "{}");
   win.__healthforgeSaved("saved");

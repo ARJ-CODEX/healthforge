@@ -101,7 +101,9 @@ test("backup export/import round-trip and hostile import refusal", () => {
 });
 
 test("daily series, totals, trend stats, moving average, streaks", () => {
-  const s = Core.sampleState(now);
+  /* Sample data has no future records, so load it as of end of today. */
+  const eod = new Date(now); eod.setHours(23, 59, 0, 0);
+  const s = Core.sampleState(eod.getTime());
   const today = Core.dateKey(now);
   const totals = Core.dayTotals(s, today);
   assert.ok(totals.waterMl > 0 && totals.steps > 0 && totals.sleepH > 0);
@@ -196,7 +198,8 @@ test("dayRange/entriesOnDay and dailySeries guards", () => {
   assert.ok(r && r.end > r.start);
   assert.equal(Core.dayRange("2026-02-30"), null);
   assert.equal(Core.dayRange("junk"), null);
-  const s = Core.sampleState(now);
+  const eod = new Date(now); eod.setHours(23, 59, 0, 0);
+  const s = Core.sampleState(eod.getTime());
   const today = Core.dateKey(now);
   assert.ok(Core.entriesOnDay(s, today).length > 0);
   assert.ok(Core.entriesOnDay(s, today).every((e) => Core.dateKey(e.ts) === today));

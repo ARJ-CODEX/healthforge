@@ -1,8 +1,8 @@
 # HealthForge User Guide
 
-**Current version:** 1.0.3 (2026-12-26) · **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/healthforge/releases) (tag `v1.0.3`)
+**Current version:** 1.0.5 (2026-12-27) · **Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/healthforge/releases) (tag `v1.0.5`)
 
-HealthForge for Android, by A.R.J. Private, local-only health tracking:
+HealthForge for Android. Private, local-only health tracking:
 water, weight and BMI, sleep, steps and activity, heart rate, blood
 pressure, glucose, mood, and medication reminders.
 
@@ -35,7 +35,13 @@ Never change medication because of this app.
   data to explore charts. Sample data is added alongside your own data
   and never replaces your profile, goals, or settings; remove exactly
   the sample rows any time with **Remove sample data** in
-  **More → Backup & data**.
+  **More → Backup & data**. While sample data is loaded a banner labels
+  the dashboard and trends, log rows carry a Sample badge, and the
+  clinician report, CSV export, pattern insights and medication
+  adherence exclude sample data entirely.
+- If saved data cannot be read, HealthForge shows a recovery notice on
+  every tab: save the unreadable copy, import a backup to recover, or
+  discard the kept copy. It never silently starts empty.
 
 ## Logging readings
 
@@ -63,6 +69,19 @@ times. Mark slots taken from Today or the Medications screen. Pause,
 resume, or delete medications at any time; past taken entries stay in the
 log.
 
+**Refill tracking**: when adding a medication you can record the supply on
+hand, units per dose (for example 0.5 for half a tablet), and a refill
+reminder level. Marking a dose taken reduces the supply; deleting that
+taken entry restores it. **Refill** adds a new pack or sets the exact
+count after you count. The refill-by date is an estimate from your current
+schedule. Today warns you when supply runs low.
+
+**Adherence**: the Medications screen shows the last 30 days as a
+percentage taken, with recent missed slots listed. It is based on your
+current schedule and slots already due, starting from when the medication
+was added; past schedule edits and pauses are not recorded, so treat it as
+a log summary, not a judgement.
+
 Medication notifications keep the medication name and dose off the lock
 screen; tapping a notification opens HealthForge. Screenshots and screen
 recording are blocked while HealthForge is open, to protect your log.
@@ -74,11 +93,39 @@ background alarms when the app is closed or the phone restarts. For critical
 medication, also set a phone alarm and follow your clinician's
 instructions.
 
+## Clinician report and CSV export
+
+**More → Report & export** builds a summary of your own log for a chosen
+date range (presets or exact dates, up to 366 days) and chosen metrics,
+including medication adherence and supply. Preview it first, then:
+
+- **Print / Save PDF** opens the system print screen; print it or save a
+  PDF there.
+- **Save printable file** saves a self-contained report file through the
+  system file picker.
+- **Export CSV** saves one row per entry for spreadsheets. Notes and names
+  are guarded so they cannot run as spreadsheet formulas.
+
+The report contains health data: share it only with people you trust.
+Cancelling the file picker saves nothing, and HealthForge says so.
+
+## Custom metrics
+
+**More → Custom metrics** lets you define your own metric — name, unit,
+and a plausible range that only catches typos (for example temperature in
+°C, or a pain score /10). Custom metrics appear in Quick add, Trends, the
+report, and CSV. Deleting a definition keeps past entries readable in the
+log, report, and CSV.
+
 ## Trends, calendar, and log
 
 - **Trends** draws an animated chart per metric over 7, 30, or 90 days with
   average, range, change, days logged, and trend slope. Water, steps, and
   sleep are daily totals; other metrics show the last reading of each day.
+- **Patterns in your log** describes plain-language correlations (for
+  example sleep and next-day mood) over 90 days. A pattern is only
+  described after at least 14 paired days, with the paired-day count shown.
+  A pattern in a log does not prove cause and is not medical advice.
 - **Calendar** shows a dot per kind of entry; tap a day to see its entries.
 - **Log** lists entries newest first, filterable by type, with delete.
   Long histories load in pages with a **Show more entries** button so the

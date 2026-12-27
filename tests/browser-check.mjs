@@ -87,7 +87,8 @@ try {
   await page.click("#sampleBtn");
   await page.waitForTimeout(700);
   const body = await page.textContent("body");
-  assert.match(body, /BMI \d+\.\d/);
+  assert.match(body, /Set height in More/, "sample load writes no fake height, so no fake BMI");
+  assert.match(body, /Sample data is loaded/, "dashboard labels sample data");
   assert.doesNotMatch(body, /[\u06F0-\u06F9\u0660-\u0669]/, "no Persian/Arabic digits");
   await noOverflow("today-sample");
   await page.evaluate(() => window.scrollTo(0, 0));
@@ -141,6 +142,8 @@ try {
   assert.ok(painted > 500, "chart painted pixels " + painted);
   await page.click('[data-metric="steps"]');
   await page.waitForTimeout(1100);
+  assert.match(await page.textContent("#view-trends"), /Patterns in your log/);
+  assert.match(await page.textContent("#view-trends"), /paired days/);
   await noOverflow("trends");
   await shot(page, "screenshot-trends.png");
 
@@ -161,7 +164,88 @@ try {
   await page.click('[data-more="meds"]');
   await page.waitForTimeout(500);
   assert.match(await page.textContent("#sheetBody"), /Reminder limits/);
+  assert.match(await page.textContent("#sheetBody"), /Adherence, last 30 days/);
+  assert.match(await page.textContent("#sheetBody"), /Sample medication is excluded from adherence/);
+  assert.match(await page.textContent("#sheetBody"), /Supply:/);
   await shot(page, "screenshot-medications.png");
+  // Refill with Persian digits: supply 24 + 6 = 30
+  await page.click("[data-refill]");
+  await page.waitForTimeout(400);
+  await page.fill("#rAmount", "۶");
+  await page.click('#refillForm button[type="submit"]');
+  await page.waitForTimeout(500);
+  assert.match(await page.textContent("#sheetBody"), /30 left/);
+  await page.click("#sheetClose");
+  await page.waitForTimeout(400);
+
+  // Custom metric: create (Persian digits for range), log a reading
+  await page.click('[data-more="custom"]');
+  await page.waitForTimeout(400);
+  await page.fill("#cmName", "Temperature");
+  await page.fill("#cmUnit", "°C");
+  await page.fill("#cmMin", "۳۴");
+  await page.fill("#cmMax", "43");
+  await page.click('#cmForm button[type="submit"]');
+  await page.waitForTimeout(500);
+  assert.match(await page.textContent("#sheetBody"), /Temperature/);
+  await page.click("[data-add-custom]");
+  await page.waitForTimeout(400);
+  await page.fill("#fCustom", "36.6");
+  await page.click('#addForm button[type="submit"]');
+  await page.waitForTimeout(500);
+
+  // Clinician report preview + CSV download (real blob path)
+  await page.click('[data-more="report"]');
+  await page.waitForTimeout(400);
+  assert.match(await page.textContent("#sheetBody"), /Print \/ Save PDF/);
+  await page.click("#repPreviewBtn");
+  await page.waitForTimeout(500);
+  assert.match(await page.textContent("#repPreview"), /Medication adherence/);
+  assert.match(await page.textContent("#repPreview"), /Temperature/);
+  await noOverflow("report");
+  /* fresh7 N1: native print is async -- page stays responsive, no
+     opening toast before shell confirmation, print area survives
+     sheet close while rendering, cleared on shell 'done'. */
+  await page.evaluate(() => {
+    window.__printCalls = [];
+    window.HealthForgeNative = { printReport(name) {
+      window.__printCalls.push(name); } };
+  });
+  await page.click("#repPrintBtn");
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => window.__printCalls.length), 1);
+  assert.equal(await page.evaluate(() =>
+    document.querySelector("#repPrintBtn").disabled), true);
+  assert.doesNotMatch(await page.textContent("#toast"),
+    /Opening the system print screen/);
+  assert.ok((await page.evaluate(() =>
+    document.querySelector("#printReport").innerHTML.length)) > 100);
+  await page.evaluate(() => window.__healthforgePrint("started"));
+  await page.waitForTimeout(200);
+  assert.match(await page.textContent("#toast"),
+    /Opening the system print screen/);
+  await page.click("#sheetClose");
+  await page.waitForTimeout(300);
+  assert.ok((await page.evaluate(() =>
+    document.querySelector("#printReport").innerHTML.length)) > 100,
+    "print area kept while job rendering");
+  await page.evaluate(() => window.__healthforgePrint("done"));
+  await page.waitForTimeout(200);
+  assert.equal(await page.evaluate(() =>
+    document.querySelector("#printReport").innerHTML), "");
+  assert.equal(await page.evaluate(() =>
+    document.body.classList.contains("printing-report")), false);
+  await page.evaluate(() => { delete window.HealthForgeNative; });
+  await page.click('[data-more="report"]');
+  await page.waitForTimeout(400);
+  const downloadPromise = page.waitForEvent("download", { timeout: 8000 });
+  await page.click("#repCsvBtn");
+  const download = await downloadPromise;
+  const csvPath = await download.path();
+  const csvText = fs.readFileSync(csvPath, "utf8");
+  assert.match(csvText, /date,time,type,metric,value,unit,details,note/);
+  assert.match(csvText, /Temperature,36\.6/);
+  await page.waitForTimeout(400);
   await page.click("#sheetClose");
   await page.waitForTimeout(400);
 
@@ -173,7 +257,7 @@ try {
   await page.waitForTimeout(400);
   await page.click('[data-more="about"]');
   await page.waitForTimeout(400);
-  assert.match(await page.textContent("#sheetBody"), /No checkout is configured/);
+  assert.match(await page.textContent("#sheetBody"), /No Pro checkout is configured/);
   await page.click("#sheetClose");
   await page.waitForTimeout(400);
   await noOverflow("more");
@@ -187,9 +271,15 @@ try {
   await page.waitForTimeout(500);
   await page.click('[data-tab="today"]');
   await page.waitForTimeout(400);
-  const afterRemove = await page.textContent("body");
+  const afterRemove = await page.textContent("#view-today");
   assert.match(afterRemove, /121\/79 mmHg/, "own entry survives sample removal");
   assert.doesNotMatch(afterRemove, /Sample vitamin/, "sample medication removed");
+  await page.click('[data-tab="log"]');
+  await page.waitForTimeout(400);
+  assert.doesNotMatch(await page.textContent("#view-log"), /Sample data/,
+    "sample entries removed from log");
+  await page.click('[data-tab="today"]');
+  await page.waitForTimeout(400);
 
   // Persistence across reload
   await page.reload({ waitUntil: "load" });
@@ -202,11 +292,52 @@ try {
   await page.setViewportSize({ width: 320, height: 640 });
   await page.waitForTimeout(400);
   await noOverflow("today-320");
+  await page.click('[data-tab="more"]');
+  await page.waitForTimeout(400);
+  await page.click('[data-more="report"]');
+  await page.waitForTimeout(400);
+  await page.click("#repPreviewBtn");
+  await page.waitForTimeout(500);
+  await noOverflow("report-320");
+  const sheetScroll = await page.evaluate(() => {
+    const el = document.querySelector("#sheet");
+    return el.scrollHeight > el.clientHeight;
+  });
+  assert.ok(sheetScroll, "report sheet scrolls vertically at 320px");
+  await page.click("#sheetClose");
+  await page.waitForTimeout(400);
   await shot(page, "screenshot-small.png");
+
+  // Corrupt saved data: notice + recovery, never silent empty start
+  await page.evaluate(() => localStorage.setItem("healthforge.v1", "{broken json"));
+  await page.reload(); await page.waitForTimeout(600);
+  assert.match(await page.textContent("body"), /Saved data could not be read/);
+  assert.match(await page.textContent("body"), /Save unreadable copy/);
+  assert.match(await page.textContent("body"), /Import backup/);
+  await noOverflow("corrupt-banner");
+  // Recovery buttons must work on every tab, not only Today: all five
+  // views stay in the DOM and first-match binding left 4/5 dead.
+  for (const t of ["log", "trends", "calendar", "more"]) {
+    await page.click(`[data-tab="${t}"]`);
+    await page.waitForTimeout(300);
+    assert.ok(await page.isVisible(`#view-${t} [data-corrupt-discard]`),
+      "corrupt banner visible on " + t);
+  }
+  await page.click('#view-more [data-corrupt-discard]');
+  await page.waitForTimeout(400);
+  assert.doesNotMatch(await page.textContent("body"), /Saved data could not be read/);
+  // Discard is durable: main key cleared too, banner stays gone on reload
+  const keysAfterDiscard = await page.evaluate(() => [
+    localStorage.getItem("healthforge.v1"),
+    localStorage.getItem("healthforge.v1.corrupt")]);
+  assert.deepEqual(keysAfterDiscard, [null, null]);
+  await page.reload(); await page.waitForTimeout(600);
+  assert.doesNotMatch(await page.textContent("body"), /Saved data could not be read/);
 
   assert.deepEqual(errors, [], "console/page errors: " + errors.join(" | "));
   console.log("BROWSER OK: drawer, sample add/remove, add/invalid entry, chart pixels=" +
-    painted + ", calendar, log, meds, guide, about, persistence, overflow, fa-IR numerals");
+    painted + ", calendar, log, meds+adherence+refill, custom metric, " +
+    "report preview+CSV, insights, guide, about, persistence, overflow, fa-IR numerals");
 } finally {
   await browser.close();
 }

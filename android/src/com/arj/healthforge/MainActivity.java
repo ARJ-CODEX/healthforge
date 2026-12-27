@@ -14,6 +14,12 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintJob;
+import android.print.PrintManager;
 import android.provider.DocumentsContract;
 import android.view.KeyEvent;
 import android.view.WindowManager;
@@ -29,6 +35,8 @@ import android.webkit.WebViewClient;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
@@ -64,6 +72,8 @@ public class MainActivity extends Activity {
     private OnBackInvokedCallback backCb;
     private ExecutorService executor;
     private String pendingSaveText;
+    private boolean printPending;
+    private Handler printHandler;
     private int notifySeq = 1000;
 
     private void closeFileCb(Uri[] value) {
@@ -196,19 +206,7 @@ public class MainActivity extends Activity {
             try {
                 executor.execute(new Runnable() {
                     @Override public void run() {
-                        boolean ok = false;
-                        try (OutputStream out = getContentResolver()
-                                .openOutputStream(target, "wt")) {
-                            if (out != null) {
-                                out.write(text.getBytes(StandardCharsets.UTF_8));
-                                out.flush();
-                                ok = true;
-                            }
-                        } catch (Exception e) {
-                            ok = false;
-                        }
-                        if (!ok) deletePartial(target);
-                        final String outcome = ok ? "saved" : "failed";
+                        final String outcome = writeSave(target, text);
                         runOnUiThread(new Runnable() {
                             @Override public void run() { notifySaved(outcome); }
                         });
@@ -220,8 +218,52 @@ public class MainActivity extends Activity {
         }
     }
 
+    /* Write without destroying a previous file: the picker may target
+       an existing document and "wt" truncates it immediately. Read the
+       existing bytes first (bounded); if they cannot be preserved,
+       refuse before truncating. On write failure restore the original
+       and report "failed-restored", or "failed-damaged" if even the
+       restore failed. A brand-new partial file is deleted ("failed"). */
+    private String writeSave(Uri target, String text) {
+        byte[] previous = null;
+        try (InputStream in = getContentResolver().openInputStream(target)) {
+            if (in != null) {
+                ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                byte[] chunk = new byte[65536];
+                int n;
+                while ((n = in.read(chunk)) > 0) {
+                    if (buf.size() + n > MAX_SAVE_CHARS * 4) return "failed";
+                    buf.write(chunk, 0, n);
+                }
+                previous = buf.toByteArray();
+            }
+        } catch (Exception e) {
+            return "failed"; /* cannot preserve existing file: do not truncate */
+        }
+        boolean existed = previous != null && previous.length > 0;
+        try (OutputStream out = getContentResolver()
+                .openOutputStream(target, "wt")) {
+            if (out == null) throw new java.io.IOException("no stream");
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            return "saved";
+        } catch (Exception e) {
+            if (!existed) { deletePartial(target); return "failed"; }
+            try (OutputStream out = getContentResolver()
+                    .openOutputStream(target, "wt")) {
+                if (out == null) throw new java.io.IOException("no stream");
+                out.write(previous);
+                out.flush();
+                return "failed-restored";
+            } catch (Exception e2) {
+                return "failed-damaged";
+            }
+        }
+    }
+
     /* Outcome codes reported to the page: "saved" | "cancelled" |
-       "failed" | "too-large". A write failure is never "cancelled". */
+       "failed" | "failed-restored" | "failed-damaged" | "too-large".
+       A write failure is never "cancelled" or "nothing saved". */
     private void notifySaved(String outcome) {
         if (web != null) {
             web.evaluateJavascript(
@@ -282,6 +324,11 @@ public class MainActivity extends Activity {
     @Override protected void onDestroy() {
         closeFileCb(null);
         pendingSaveText = null;
+        printPending = false;
+        if (printHandler != null) {
+            printHandler.removeCallbacksAndMessages(null);
+            printHandler = null;
+        }
         if (backCb != null && Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCb);
             backCb = null;
@@ -309,6 +356,44 @@ public class MainActivity extends Activity {
     }
 
     /* ------------- Native bridges (user-initiated actions only) ------------- */
+
+    private void notifyPrint(String outcome) {
+        if (web != null) {
+            web.evaluateJavascript(
+                    "window.__healthforgePrint && window.__healthforgePrint('"
+                            + outcome + "')", null);
+        }
+    }
+
+    /* The print adapter renders the WebView lazily while the system
+       preview is open, so the page must keep the print-only report in
+       place until the job ends. Poll (1s, UI thread) until terminal,
+       then tell the page to clear it. Stops on destroy. */
+    private void watchPrintJob(final PrintJob job) {
+        if (printHandler == null)
+            printHandler = new Handler(Looper.getMainLooper());
+        printHandler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (web == null || isDestroyed()) {
+                    printPending = false;
+                    return;
+                }
+                boolean terminal;
+                try {
+                    terminal = job.isCompleted() || job.isCancelled()
+                            || job.isFailed();
+                } catch (Exception e) {
+                    terminal = true;
+                }
+                if (terminal) {
+                    printPending = false;
+                    notifyPrint("done");
+                } else {
+                    printHandler.postDelayed(this, 1000);
+                }
+            }
+        }, 1000);
+    }
 
     public class NativeBridge {
         @JavascriptInterface
@@ -342,7 +427,13 @@ public class MainActivity extends Activity {
                             : name.replaceAll("[^A-Za-z0-9._-]", "_");
                     Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                     intent.addCategory(Intent.CATEGORY_OPENABLE);
-                    intent.setType("application/json");
+                    /* Use the caller's MIME (JSON backup, CSV, HTML
+                       report), allowlisted; never force JSON. */
+                    String safeMime = ("text/csv".equals(mime)
+                            || "text/html".equals(mime)
+                            || "application/json".equals(mime))
+                            ? mime : "application/octet-stream";
+                    intent.setType(safeMime);
                     intent.putExtra(Intent.EXTRA_TITLE, safeName);
                     try {
                         startActivityForResult(intent, REQ_SAVE);
@@ -354,6 +445,51 @@ public class MainActivity extends Activity {
             });
         }
 
+        /* User-initiated clinician report printing. The page fills a
+           print-only report area first; the system print screen lets
+           the user print or save a PDF. Nothing is sent anywhere by
+           the app itself.
+           ASYNC by design (fresh7 N1): a @JavascriptInterface call
+           blocks the page's JS until it returns, so the old version
+           froze the UI while it latch-waited up to 10s for the UI
+           thread -- and on timeout it reported failure even though
+           the queued UI runnable could still open the print screen
+           afterwards (freeze-and-lie). Now the bridge returns at
+           once and the real outcome is reported back through
+           window.__healthforgePrint('started'|'failed'|'done'):
+           'started' only after PrintManager accepted the job,
+           'failed' when it could not, and 'done' once the job is
+           terminal so the page can clear the print-only report. */
+        @JavascriptInterface
+        public void printReport(final String jobName) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (printPending) { notifyPrint("failed"); return; }
+                    printPending = true;
+                    try {
+                        if (web == null) throw new IllegalStateException("no web");
+                        PrintManager pm = (PrintManager)
+                            getSystemService(PRINT_SERVICE);
+                        if (pm == null) throw new IllegalStateException("no pm");
+                        String name = (jobName == null || jobName.isEmpty())
+                            ? "HealthForge report" : jobName;
+                        PrintDocumentAdapter adapter =
+                            web.createPrintDocumentAdapter(name);
+                        if (adapter == null)
+                            throw new IllegalStateException("no adapter");
+                        PrintJob job = pm.print(name, adapter,
+                            new PrintAttributes.Builder().build());
+                        if (job == null)
+                            throw new IllegalStateException("no job");
+                        notifyPrint("started");
+                        watchPrintJob(job);
+                    } catch (Exception e) {
+                        printPending = false;
+                        notifyPrint("failed");
+                    }
+                }
+            });
+        }
         @JavascriptInterface
         public boolean notificationsGranted() {
             return Build.VERSION.SDK_INT < 33 ||

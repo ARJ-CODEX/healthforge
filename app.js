@@ -10,6 +10,7 @@
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+  let corruptRaw = null; /* unreadable saved data awaiting recovery */
   let state = load();
   let pendingExternalReload = false; /* cross-tab change queued behind a panel */
   let tab = "today";
@@ -22,18 +23,108 @@
   let chartAnim = 0;       /* rAF id; cancelled on every view change */
   let reminderTimer = 0;   /* single interval; cleared on hide/unload */
   const notifiedSlots = new Set();
+  let printPending = false; /* a native/web print is in flight */
+  let printConfirmTimer = 0;
+  function clearPrintReport() {
+    document.body.classList.remove("printing-report");
+    const area = $("#printReport");
+    if (area) area.innerHTML = "";
+  }
+  function endPrint() {
+    printPending = false;
+    clearTimeout(printConfirmTimer); printConfirmTimer = 0;
+    clearPrintReport();
+    const btn = $("#repPrintBtn");
+    if (btn) btn.disabled = false;
+  }
 
   function load() {
     let raw = null;
     try {
+      const kept = localStorage.getItem(KEY + ".corrupt");
+      if (kept) corruptRaw = kept;
+    } catch { /* ignore */ }
+    try {
       raw = localStorage.getItem(KEY);
-      return raw ? Core.normalizeState(JSON.parse(raw)) : Core.defaultState();
+      if (!raw) return Core.defaultState();
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("saved data is not an object");
+      }
+      return Core.normalizeState(parsed);
     } catch {
-      /* Preserve unreadable data under a side key instead of silently
-         overwriting it on the next save. */
+      /* Preserve unreadable data under a side key and surface a
+         recovery notice instead of silently starting empty. */
+      corruptRaw = raw || corruptRaw;
       try { if (raw) localStorage.setItem(KEY + ".corrupt", raw); } catch { /* full */ }
       return Core.defaultState();
     }
+  }
+  function sampleBanner() {
+    if (!Core.hasSampleData(state)) return "";
+    return `<div class="disclaimer" role="note"><strong>Sample data is loaded.</strong>
+      Dashboard and trend figures include labelled sample entries so you can
+      explore. The clinician report, CSV export and pattern insights exclude
+      sample data. Remove it in More → Backup &amp; data.</div>`;
+  }
+  function corruptBanner() {
+    if (!corruptRaw) return "";
+    return `<div class="error-box corrupt-banner" role="alert"><strong>Saved data could not be read.</strong>
+      HealthForge started with an empty log, but the unreadable copy was kept
+      on this phone and has not been deleted. Save that copy, import a backup
+      to recover, or discard the copy when you no longer need it.
+      <div class="btn-row">
+        <button type="button" class="ghost-btn" data-corrupt-save>Save unreadable copy</button>
+        <button type="button" class="ghost-btn" data-corrupt-import>Import backup</button>
+        <button type="button" class="ghost-btn" data-corrupt-discard>Discard copy</button>
+      </div></div>`;
+  }
+  const clearCorruptBanners = () =>
+    $$(".corrupt-banner").forEach((el) => el.remove());
+  function bindBanners(root) {
+    /* Bind EVERY banner: all five tab views stay in the DOM, so a
+       first-match query bound the hidden Today banner and left the
+       visible banner dead on the other four tabs. */
+    $$("[data-corrupt-save]", root).forEach((saveBtn) => {
+      if (saveBtn.dataset.bound) return; saveBtn.dataset.bound = "1";
+      saveBtn.addEventListener("click", () => {
+      Core.saveTextFile({ window, document, URL, Blob, setTimeout, clearTimeout },
+        "healthforge-unreadable-data.txt", "text/plain", corruptRaw)
+        .then((r) => saveOutcomeToast(r,
+          "Unreadable copy saved. Keep the file private.", "Unreadable copy"));
+      });
+    });
+    $$("[data-corrupt-import]", root).forEach((imp) => {
+      if (imp.dataset.bound) return; imp.dataset.bound = "1";
+      imp.addEventListener("click", () => $("#importFile").click());
+    });
+    $$("[data-corrupt-discard]", root).forEach((dis) => {
+      if (dis.dataset.bound) return; dis.dataset.bound = "1";
+      dis.addEventListener("click", () => {
+      if (!confirm("Discard the kept unreadable copy? This cannot be undone.")) return;
+      /* Durable discard: the unreadable original may still live under
+         KEY itself; removing only the side copy would resurrect the
+         banner (and the copy) on next load. Remove KEY too when it
+         holds the same unreadable data, keep a valid newer state. */
+      let mainRemoved = false;
+      try {
+        const mainRaw = localStorage.getItem(KEY);
+        let mainUnreadable = mainRaw === corruptRaw;
+        if (mainRaw && !mainUnreadable) {
+          try { const v = JSON.parse(mainRaw);
+            mainUnreadable = !v || typeof v !== "object" || Array.isArray(v);
+          } catch { mainUnreadable = true; }
+        }
+        if (mainUnreadable) { localStorage.removeItem(KEY); mainRemoved = true; }
+        localStorage.removeItem(KEY + ".corrupt");
+        if (localStorage.getItem(KEY + ".corrupt") !== null ||
+            (mainRemoved && localStorage.getItem(KEY) !== null)) {
+          toast("The copy could not be discarded."); return;
+        }
+      } catch { toast("The copy could not be discarded."); return; }
+      corruptRaw = null; clearCorruptBanners(); toast("Unreadable copy discarded."); render();
+      });
+    });
   }
   /* Returns false when persistence failed (e.g. localStorage quota);
      callers must not claim success in that case. The write is verified
@@ -48,7 +139,10 @@
   }
   const FULL_MSG = "Storage is full, so that was not saved on this phone. " +
     "Export a backup, then remove old entries.";
-  const savedToast = (ok, msg) => toast(ok ? msg : FULL_MSG);
+  const CAP_MSG = "Entry limit reached, so that was not added and nothing " +
+    "was deleted. Export a backup, then remove old entries.";
+  const savedToast = (ok, msg) => toast(ok === "cap" ? CAP_MSG
+    : ok ? msg : FULL_MSG);
   const reducedMotion = () => state.settings.reducedMotion ||
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   function applyMotion() {
@@ -78,7 +172,8 @@
     sleep: { icon: "🌙", color: "#9a8cff" }, steps: { icon: "👟", color: "#57c785" },
     heart: { icon: "♥", color: "#ff4b52" }, bp: { icon: "🩺", color: "#e8232e" },
     glucose: { icon: "🩸", color: "#ff8a5c" }, mood: { icon: "☀️", color: "#ffd166" },
-    medtaken: { icon: "💊", color: "#c99327" }
+    medtaken: { icon: "💊", color: "#c99327" },
+    custom: { icon: "✦", color: "#57c785" }
   };
   const MOODS = ["", "😞", "😐", "🙂", "😊", "🤩"];
   const MOOD_LABELS = ["", "Low", "Okay", "Good", "Great", "Excellent"];
@@ -101,6 +196,8 @@
       case "mood": return MOODS[e.score] + " " + MOOD_LABELS[e.score] + " (" + e.score + "/5)";
       case "medtaken": return e.name + (e.dose ? " · " + e.dose : "") +
         (e.slot ? " · " + e.slot + " slot" : "");
+      case "custom": return e.name + ": " + Core.fmtNum(e.value, 2) +
+        (e.unit ? " " + e.unit : "");
       default: return e.type;
     }
   }
@@ -169,12 +266,14 @@
     ["log", "☰", "Health log", "All entries, newest first"],
     ["trends", "↗", "Trends", "Animated charts and statistics"],
     ["calendar", "▦", "Calendar", "History by day"],
-    ["meds", "💊", "Medications", "Schedule and taken tracking"],
+    ["meds", "💊", "Medications", "Schedule, refill and adherence"],
+    ["report", "🖨️", "Report & export", "Clinician report, PDF print, CSV"],
+    ["custom", "✦", "Custom metrics", "Your own name, unit and range"],
     ["goals", "🎯", "Goals & profile", "Height, water, steps, sleep"],
     ["settings", "⚙️", "Settings", "Units, motion, notifications"],
     ["backup", "🗄️", "Backup & data", "Export, import, erase"],
     ["guide", "?", "User guide", "Complete guide"],
-    ["about", "◆", "About & Pro", "FORGE by A.R.J"]
+    ["about", "◆", "About & Pro", "FORGE"]
   ];
   function renderDrawer() {
     $("#drawerNav").innerHTML = DRAWER_ITEMS.map(([id, ico, title, sub]) => `
@@ -185,7 +284,8 @@
       const id = b.dataset.drawer;
       closeDrawer(false);
       if (TITLES[id]) showTab(id);
-      else ({ meds: openMeds, goals: openGoals, settings: openSettings,
+      else ({ meds: openMeds, report: openReport, custom: openCustomMetrics,
+              goals: openGoals, settings: openSettings,
               backup: openBackup, guide: openGuide, about: openAbout })[id]();
     }));
   }
@@ -235,6 +335,10 @@
   }
   function closeSheet(pop) {
     if ($("#sheet").hidden) return;
+    /* While a print job is rendering, the adapter reads this area
+       lazily: clearing it here would blank the PDF. The shell's
+       'done' callback (or afterprint on web) clears it instead. */
+    if (!printPending) clearPrintReport();
     $("#sheet").hidden = true;
     $("#sheetScrim").hidden = true;
     $("#sheetBody").innerHTML = "";
@@ -270,11 +374,13 @@
   /* ---------- render dispatch ---------- */
   function render() {
     applyMotion();
+    /* banner buttons bound after each view render below */
     if (tab === "today") renderToday();
     else if (tab === "log") renderLog();
     else if (tab === "trends") renderTrends();
     else if (tab === "calendar") renderCalendar();
     else if (tab === "more") renderMore();
+    bindBanners(document);
   }
   const emptyState = (icon, title, body, actionHtml) =>
     `<div class="empty"><span class="e-ico" aria-hidden="true">${icon}</span>
@@ -316,7 +422,9 @@
       .reduce((best, e) => (!best || e.ts >= best.ts ? e : best), null);
     const bmiVal = weight ? Core.bmi(weight.kg, state.profile.heightCm) : null;
     const schedule = Core.medSchedule(state, todayKey, now);
-    const dueCount = schedule.filter((s) => s.status === "due").length;
+    const dueCount = schedule.filter((s) => s.status === "due" && s.sample !== true).length;
+    const lowMeds = state.medications.filter((m) => m.active && m.sample !== true &&
+      Core.refillStatus(m, todayKey).low);
     const hasData = state.entries.length > 0;
     const streak = Core.streakDays(state, "water", todayKey);
 
@@ -336,6 +444,7 @@
         `Open More → Medications for the full list.</p>` : "";
 
     $("#view-today").innerHTML = `
+    ${corruptBanner()}${sampleBanner()}
     <div class="card hero">
       <div class="date-line">${esc(Core.fmtDate(now))}</div>
       <h2>${hasData ? "Your health, at a glance." : "Welcome to HealthForge."}</h2>
@@ -344,6 +453,7 @@
           : "Small logs, clear trends. Everything stays on this phone.")
           : "Log water, weight, sleep, steps, and readings privately on this phone. No account, no cloud."}
         ${dueCount ? `<strong class="due-text"> ${dueCount} medication slot${dueCount > 1 ? "s" : ""} due.</strong>` : ""}
+        ${lowMeds.length ? `<strong class="due-text"> Refill soon: ${lowMeds.map((m) => esc(m.name)).join(", ")}.</strong>` : ""}
       </p>
       <div class="rings">
         ${ring("Water", Math.round(Core.goalProgress(totals.waterMl, g.waterMl) * 100) + "%",
@@ -374,6 +484,10 @@
         ${["water", "weight", "sleep", "steps", "heart", "bp", "glucose", "mood"].map((t) =>
           `<button type="button" class="quick" data-add="${t}">
              <span class="q-ico" aria-hidden="true">${TYPE_META[t].icon}</span>${esc(Core.TYPE_LABEL[t])}
+           </button>`).join("")}
+        ${state.customMetrics.map((m) =>
+          `<button type="button" class="quick" data-add-custom="${esc(m.id)}">
+             <span class="q-ico" aria-hidden="true">✦</span>${esc(m.name)}
            </button>`).join("")}
       </div>
     </div>
@@ -477,35 +591,62 @@
 
   /* Insert one already-validated entry without re-normalizing the whole
      history (that cost ~60 ms per tap at the 20,000-entry cap). */
+  /* At the entry cap a new entry is refused, never added by silently
+     deleting the oldest history. Returns false when refused. */
   function insertEntry(e) {
+    if (state.entries.length >= Core.LIMITS.entries) return false;
     const last = state.entries[state.entries.length - 1];
     state.entries.push(e);
     if (last && e.ts < last.ts) state.entries.sort((a, b) => a.ts - b.ts);
-    let droppedOldest = 0;
-    if (state.entries.length > Core.LIMITS.entries) {
-      droppedOldest = state.entries.length - Core.LIMITS.entries;
-      state.entries = state.entries.slice(-Core.LIMITS.entries);
-    }
-    return droppedOldest;
+    return true;
   }
   function addEntry(raw) {
     const e = Core.normalizeEntry(raw);
     if (!e) return false;
-    insertEntry(e);
+    if (!insertEntry(e)) { render(); return "cap"; }
     const ok = save();
+    if (!ok) state.entries = state.entries.filter((x) => x.id !== e.id);
     render();
     return ok;
   }
   function markTaken(medId, slot) {
     const med = state.medications.find((m) => m.id === medId);
     if (!med) return;
-    const ok = addEntry({ type: "medtaken", ts: Date.now(), medId, name: med.name,
-      dose: med.dose, slot });
-    savedToast(ok, med.name + " marked taken.");
+    const range = Core.dayRange(Core.dateKey(Date.now()));
+    const already = state.entries.some((e) => e.type === "medtaken" &&
+      e.medId === medId && e.slot === slot && e.ts >= range.start && e.ts < range.end);
+    if (already) { toast(med.name + " " + slot + " is already marked taken today."); return; }
+    const prevSupply = med.supply;
+    const prevEntries = state.entries;
+    if (med.supply != null) {
+      med.supply = Math.max(0, Math.round((med.supply - med.unitsPerDose) * 100) / 100);
+    }
+    const e = Core.normalizeEntry({ type: "medtaken", ts: Date.now(), medId,
+      name: med.name, dose: med.dose, slot,
+      ...(med.sample === true ? { sample: true } : {}) });
+    if (!e) { med.supply = prevSupply; return; }
+    if (!insertEntry(e)) {
+      med.supply = prevSupply; toast(CAP_MSG); render(); return;
+    }
+    if (!save()) {
+      /* Roll back both the entry and the supply decrement: the screen
+         must never show a taken dose that vanishes on restart. */
+      state.entries = prevEntries.filter((x) => x.id !== e.id);
+      med.supply = prevSupply;
+      toast(FULL_MSG); render(); return;
+    }
+    render();
+    const refill = Core.refillStatus(med, Core.dateKey(Date.now()));
+    toast(med.name + " marked taken." + (refill.tracked
+      ? " " + Core.fmtNum(refill.supply, refill.supply % 1 ? 2 : 0) +
+        " left" + (refill.low ? " — refill soon." : ".") : ""));
   }
   function bindCommon(root) {
+    bindBanners(document); /* direct re-renders bypass render() */
     $$("[data-add]", root).forEach((b) =>
       b.addEventListener("click", () => openAddForm(b.dataset.add)));
+    $$("[data-add-custom]", root).forEach((b) =>
+      b.addEventListener("click", () => openAddForm("custom:" + b.dataset.addCustom)));
   }
 
   /* ---------- Log ---------- */
@@ -521,13 +662,14 @@
       lastDay = day;
       return head + `<div class="list-row">
         <span aria-hidden="true" class="row-ico">${TYPE_META[e.type].icon}</span>
-        <div class="grow"><div class="title">${esc(entrySummary(e))}</div>
+        <div class="grow"><div class="title">${esc(entrySummary(e))}${e.sample ? ' <span class="badge">Sample</span>' : ""}</div>
           <div class="muted small">${esc(Core.TYPE_LABEL[e.type])} · ${esc(Core.fmtTime(e.ts))}
           ${e.note ? " · " + esc(e.note) : ""}</div></div>
         <button type="button" class="ghost-btn" data-del="${esc(e.id)}"
           aria-label="Delete ${esc(Core.TYPE_LABEL[e.type])} entry">Delete</button></div>`;
     }).join("");
     $("#view-log").innerHTML = `
+      ${corruptBanner()}${sampleBanner()}
       <div class="card"><h2>Health log</h2>
         <p class="muted small">${Core.fmtNum(state.entries.length)} entries stored only on this phone.
           ${list.length > shown.length ? "Showing the newest " + Core.fmtNum(shown.length) +
@@ -553,8 +695,26 @@
     });
     $$("[data-del]", $("#view-log")).forEach((b) => b.addEventListener("click", () => {
       if (!confirm("Delete this entry? This cannot be undone.")) return;
+      const gone = state.entries.find((e) => e.id === b.dataset.del);
+      const prevEntries = state.entries;
       state.entries = state.entries.filter((e) => e.id !== b.dataset.del);
-      savedToast(save(), "Entry deleted."); renderLog();
+      let med = null, prevSupply = null;
+      if (gone && gone.type === "medtaken") {
+        med = state.medications.find((m) => m.id === gone.medId);
+        if (med && med.supply != null) {
+          prevSupply = med.supply;
+          med.supply = Math.min(100000,
+            Math.round((med.supply + med.unitsPerDose) * 100) / 100);
+        } else med = null;
+      }
+      if (!save()) {
+        state.entries = prevEntries;
+        if (med) med.supply = prevSupply;
+        toast(FULL_MSG);
+      } else {
+        toast("Entry deleted." + (med ? " Supply restored for " + med.name + "." : ""));
+      }
+      renderLog();
     }));
     bindCommon($("#view-log"));
   }
@@ -613,7 +773,7 @@
           X(i), h - 10);
       }
     });
-    const color = TYPE_META[trendMetric].color;
+    const color = (TYPE_META[trendMetric] || TYPE_META.custom).color;
     const shown = Math.max(1, Math.floor(series.length * progress));
     if (meta.bar) {
       const bw = Math.max(3, (iw / series.length) * 0.62);
@@ -625,7 +785,9 @@
         ctx.fillStyle = grad;
         const bh = Math.max(2, (pad.t + ih - Y(v)) * progress);
         ctx.beginPath();
-        ctx.roundRect(X(i) - bw / 2, pad.t + ih - bh, bw, bh, 4);
+        /* roundRect is missing on old WebViews; plain rect fallback. */
+        if (ctx.roundRect) ctx.roundRect(X(i) - bw / 2, pad.t + ih - bh, bw, bh, 4);
+        else ctx.rect(X(i) - bw / 2, pad.t + ih - bh, bw, bh);
         ctx.fill();
       });
     } else {
@@ -651,18 +813,32 @@
       });
     }
   }
+  function trendMetaFor(key) {
+    if (TREND_META[key]) return TREND_META[key];
+    const cm = state.customMetrics.find((m) => "custom:" + m.id === key);
+    if (!cm) return null;
+    return { label: cm.name, unit: () => cm.unit, convert: (v) => v,
+      digits: 2, bar: false, customId: cm.id };
+  }
   function renderTrends() {
-    const meta = TREND_META[trendMetric];
-    const series = Core.dailySeries(state, trendMetric, trendDays, Core.dateKey(Date.now()));
+    if (!trendMetaFor(trendMetric)) trendMetric = "weight";
+    const meta = trendMetaFor(trendMetric);
+    const series = Core.dailySeries(state,
+      meta.customId ? "custom" : trendMetric, trendDays,
+      Core.dateKey(Date.now()), meta.customId);
     const stats = Core.trendStats(series);
     const conv = (v) => v == null ? "—" : Core.fmtNum(meta.convert(v), meta.digits);
     $("#view-trends").innerHTML = `
+      ${corruptBanner()}${sampleBanner()}
       <div class="card"><h2>Trends</h2>
         <p class="muted small">Daily ${meta.bar ? "totals" : "last reading of the day"}.
           Charts are for personal tracking, not diagnosis.</p>
         <div class="chips">${Object.keys(TREND_META).map((m) =>
           `<button type="button" class="chip ${trendMetric === m ? "active" : ""}" data-metric="${m}">
-             ${TYPE_META[m].icon} ${esc(TREND_META[m].label)}</button>`).join("")}</div>
+             ${TYPE_META[m].icon} ${esc(TREND_META[m].label)}</button>`).join("")}
+          ${state.customMetrics.map((m) =>
+          `<button type="button" class="chip ${trendMetric === "custom:" + m.id ? "active" : ""}"
+             data-metric="custom:${esc(m.id)}">✦ ${esc(m.name)}</button>`).join("")}</div>
         <div class="chips">${[7, 30, 90].map((d) =>
           `<button type="button" class="chip red ${trendDays === d ? "active" : ""}" data-days="${d}">
              ${d} days</button>`).join("")}</div>
@@ -681,7 +857,19 @@
             " per day (least-squares fit over logged days)."}</p>`
         : emptyState("↗", "No " + meta.label + " data yet",
             "Log a few days of " + meta.label.toLowerCase() + " and your chart will appear here.",
-            `<button type="button" class="primary-btn" data-add="${trendMetric}">Add ${esc(meta.label)}</button>`)}
+            (meta.customId
+              ? `<button type="button" class="primary-btn" data-add-custom="${esc(meta.customId)}">Add ${esc(meta.label)}</button>`
+              : `<button type="button" class="primary-btn" data-add="${trendMetric}">Add ${esc(meta.label)}</button>`))}
+      </div>
+      <div class="card"><h2>Patterns in your log</h2>
+        <p class="muted small">Plain-language correlations over the last 90 days.
+          A pattern needs at least ${Core.CORRELATION_MIN_N} paired days before
+          HealthForge describes it, and a pattern never proves cause.</p>
+        ${Core.correlationInsights(state, 90).map((i) => `
+          <div class="list-row"><div class="grow">
+            <div class="title">${esc(i.label)}</div>
+            <div class="muted small">${esc(i.text)}</div></div>
+            <span class="badge">${i.n} paired days</span></div>`).join("")}
       </div>
       <div class="disclaimer" role="note"><strong>Not medical advice.</strong> ${esc(Core.DISCLAIMER)}</div>`;
     $$("[data-metric]", $("#view-trends")).forEach((b) => b.addEventListener("click", () => {
@@ -714,6 +902,7 @@
     const dayAll = Core.entriesOnDay(state, calSelected).slice().reverse();
     const dayEntries = dayAll.slice(0, 150);
     $("#view-calendar").innerHTML = `
+      ${corruptBanner()}${sampleBanner()}
       <div class="card">
         <div class="cal-head">
           <button type="button" class="icon-btn" id="calPrev" aria-label="Previous month">‹</button>
@@ -755,17 +944,23 @@
     $$("[data-day]", $("#view-calendar")).forEach((b) => b.addEventListener("click", () => {
       calSelected = b.dataset.day; renderCalendar();
     }));
+    bindBanners(document);
   }
 
   /* ---------- More ---------- */
   function renderMore() {
     const due = Core.medSchedule(state, Core.dateKey(Date.now()), Date.now())
-      .filter((s) => s.status === "due").length;
+      .filter((s) => s.status === "due" && s.sample !== true).length;
     $("#view-more").innerHTML = `
+      ${corruptBanner()}${sampleBanner()}
       <div class="card"><h2>More</h2>
         ${[
           ["meds", "💊", "Medications", state.medications.filter((m) => m.active).length +
             " active" + (due ? " · " + due + " slot(s) due now" : "")],
+          ["report", "🖨️", "Report & export",
+            "Clinician report (print/PDF), printable file, CSV"],
+          ["custom", "✦", "Custom metrics",
+            state.customMetrics.length + " defined · your name, unit and range"],
           ["goals", "🎯", "Goals & profile", "Height " + fmtHeight(state.profile.heightCm) +
             " · water " + fmtWater(state.goals.waterMl) + " · " +
             Core.fmtNum(state.goals.steps) + " steps · " +
@@ -775,7 +970,7 @@
           ["backup", "🗄️", "Backup & data", Core.fmtNum(state.entries.length) +
             " entries · local-only · export / import / erase"],
           ["guide", "?", "User guide", "Complete guide, also in GUIDE.md in the project"],
-          ["about", "◆", "About & Pro", "FORGE by A.R.J · free features · sponsor path"]
+          ["about", "◆", "About & Pro", "FORGE · free features · sponsor path"]
         ].map(([id, ico, title, sub]) => `
           <button type="button" class="menu-item" data-more="${id}">
             <span class="m-ico" aria-hidden="true">${ico}</span>
@@ -787,7 +982,8 @@
         never leaves this phone unless you export a backup yourself.</div>
       <div class="disclaimer" role="note"><strong>Not medical advice.</strong> ${esc(Core.DISCLAIMER)}</div>`;
     $$("[data-more]", $("#view-more")).forEach((b) => b.addEventListener("click", () => {
-      ({ meds: openMeds, goals: openGoals, settings: openSettings,
+      ({ meds: openMeds, report: openReport, custom: openCustomMetrics,
+         goals: openGoals, settings: openSettings,
          backup: openBackup, guide: openGuide, about: openAbout })[b.dataset.more]();
     }));
   }
@@ -799,7 +995,12 @@
         .map((t) => `<button type="button" class="quick" data-add="${t}">
           <span class="q-ico" aria-hidden="true">${TYPE_META[t].icon}</span>${esc(Core.TYPE_LABEL[t])}
         </button>`).join("")}</div>
-      <p class="muted small">Medication slots are marked taken from Today or More → Medications.</p>`);
+      ${state.customMetrics.length ? `<h3>Custom metrics</h3>
+      <div class="quick-grid">${state.customMetrics.map((m) =>
+        `<button type="button" class="quick" data-add-custom="${esc(m.id)}">
+          <span class="q-ico" aria-hidden="true">✦</span>${esc(m.name)}</button>`).join("")}</div>` : ""}
+      <p class="muted small">Medication slots are marked taken from Today or More → Medications.
+        Define your own metrics in More → Custom metrics.</p>`);
     bindCommon($("#sheetBody"));
   }
   const numInput = (id, label, hint, step, value) => `
@@ -852,6 +1053,8 @@
     const when = v("#fWhen");
     const ts = when ? new Date(when).getTime() : Date.now();
     if (!Number.isFinite(ts)) return { error: "That date and time is not valid." };
+    if (ts > Date.now() + Core.FUTURE_TOLERANCE_MS)
+      return { error: "That date is in the future. Entries record the past; check the date and save again." };
     const base = { type, ts, note: v("#fNote") };
     const num = (id) => { const s = v(id); return s === "" ? null : Core.strictNum(s); };
     switch (type) {
@@ -870,16 +1073,32 @@
         context: v("#fContext") } };
       case "mood": { const picked = $("#fMoodRow .picked");
         return { entry: { ...base, score: picked ? Number(picked.dataset.score) : null } }; }
-      default: return { error: "Unknown entry type." };
+      default: {
+        if (type.startsWith("custom:")) {
+          const cm = state.customMetrics.find((m) => m.id === type.slice(7));
+          if (!cm) return { error: "That custom metric no longer exists." };
+          return { entry: { type: "custom", ts: base.ts, note: base.note,
+            metricId: cm.id, name: cm.name, unit: cm.unit,
+            min: cm.min, max: cm.max, value: num("#fCustom") } };
+        }
+        return { error: "Unknown entry type." };
+      }
     }
   }
   function openAddForm(type) {
-    if (!FIELDS[type]) return openAddPicker();
+    const cm = typeof type === "string" && type.startsWith("custom:")
+      ? state.customMetrics.find((m) => m.id === type.slice(7)) : null;
+    if (!FIELDS[type] && !cm) return openAddPicker();
     const replacing = !$("#sheet").hidden;
-    openSheet("Add " + Core.TYPE_LABEL[type].toLowerCase(), `
+    const fieldsHtml = cm
+      ? numInput("fCustom", cm.name + " (" + cm.unit + ")",
+          "Your range: " + Core.fmtNum(cm.min, 2) + " to " +
+          Core.fmtNum(cm.max, 2) + " " + cm.unit + ".")
+      : FIELDS[type]();
+    openSheet("Add " + (cm ? cm.name : Core.TYPE_LABEL[type].toLowerCase()), `
       <div id="formError"></div>
       <form id="addForm" autocomplete="off" novalidate>
-        ${FIELDS[type]()}${dateTimeFields()}
+        ${fieldsHtml}${dateTimeFields()}
         <div class="btn-row">
           <button type="button" class="ghost-btn" id="formCancel">Cancel</button>
           <button type="submit" class="primary-btn">Save entry</button>
@@ -914,19 +1133,39 @@
           ${esc(error || "Please check the values and units shown under each field, then save again.")}</div>`;
         return;
       }
-      const droppedOldest = insertEntry(normalized);
+      if (!insertEntry(normalized)) {
+        $("#formError").innerHTML = `<div class="error-box" role="alert">` +
+          esc(CAP_MSG) + `</div>`;
+        return;
+      }
       const ok = save();
+      if (!ok) {
+        /* No ghost entry: roll back and keep the form open to retry. */
+        state.entries = state.entries.filter((x) => x.id !== normalized.id);
+        $("#formError").innerHTML = `<div class="error-box" role="alert">` +
+          esc(FULL_MSG) + `</div>`;
+        return;
+      }
       closeSheet();
       render();
-      savedToast(ok, Core.TYPE_LABEL[type] + " saved: " + entrySummary(normalized) + "." +
-        (droppedOldest ? " The oldest entry was removed at the " +
-          Core.fmtNum(Core.LIMITS.entries) + "-entry limit." : ""));
+      savedToast(ok, (cm ? cm.name : Core.TYPE_LABEL[type]) + " saved: " + entrySummary(normalized) + ".");
     });
   }
 
   /* ---------- Medications ---------- */
+  function refillText(m) {
+    const r = Core.refillStatus(m, Core.dateKey(Date.now()));
+    if (!r.tracked) return "supply not tracked";
+    return Core.fmtNum(r.supply, r.supply % 1 ? 2 : 0) + " left · about " +
+      r.dosesLeft + " doses" +
+      (r.refillByKey ? " · refill by about " +
+        Core.fmtDate(Core.keyToTs(r.refillByKey)) : "") +
+      (r.out ? " · OUT" : r.low ? " · refill soon" : "");
+  }
   function openMeds(replace) {
     const schedule = Core.medSchedule(state, Core.dateKey(Date.now()), Date.now());
+    const adh = Core.medicationAdherence(state, { now: Date.now() });
+    const adhById = new Map(adh.perMed.map((r) => [r.medId, r]));
     openSheet("Medications", `
       <h3>Today's slots</h3>
       ${schedule.length ? schedule.slice(0, 100).map((s) => `
@@ -940,16 +1179,36 @@
         : `<p class="muted">No active medication slots today.</p>`}
       ${schedule.length > 100 ? `<p class="muted small">Showing the first 100 of
         ${schedule.length} slots today.</p>` : ""}
+      <h3>Adherence, last 30 days</h3>
+      <p class="muted small">${adh.adherencePct == null
+        ? "Not enough scheduled slots yet to calculate adherence."
+        : Core.fmtNum(adh.adherencePct, 1) + "% taken (" + adh.taken + " of " +
+          adh.scheduled + " scheduled slots, " + adh.missed + " missed)."}
+        Based on the current schedule and slots already due; past schedule
+        edits and pauses are not recorded.${Core.hasSampleData(state)
+          ? " Sample medication is excluded from adherence." : ""}</p>
       <h3>Your medications</h3>
-      ${state.medications.length ? state.medications.map((m) => `
+      ${state.medications.length ? state.medications.map((m) => {
+        const a = adhById.get(m.id);
+        return `
         <div class="list-row"><div class="grow">
           <div class="title">${esc(m.name)}${m.dose ? " · " + esc(m.dose) : ""}</div>
           <div class="muted small">${m.times.length ? esc(m.times.join(", ")) : "No times"} ·
-            ${m.active ? "active" : "paused"}${m.note ? " · " + esc(m.note) : ""}</div></div>
+            ${m.active ? "active" : "paused"}${m.note ? " · " + esc(m.note) : ""}</div>
+          <div class="muted small">Supply: ${esc(refillText(m))}</div>
+          <div class="muted small">${a && a.adherencePct != null
+            ? "30-day adherence " + Core.fmtNum(a.adherencePct, 1) + "% (" +
+              a.taken + "/" + a.scheduled + ", " + a.missed + " missed)"
+            : "30-day adherence: not enough data yet"}</div>
+          ${a && a.missedSlots.length ? `<div class="muted small">Recent missed:
+            ${a.missedSlots.slice(0, 5).map((x) =>
+              esc(Core.fmtDate(x.dueTs)) + " " + esc(x.slot)).join(" · ")}</div>` : ""}
+          </div>
+          <button type="button" class="gold-btn" data-refill="${esc(m.id)}">Refill</button>
           <button type="button" class="ghost-btn" data-toggle-med="${esc(m.id)}">
             ${m.active ? "Pause" : "Resume"}</button>
           <button type="button" class="danger-btn" data-del-med="${esc(m.id)}">Delete</button>
-        </div>`).join("")
+        </div>`; }).join("")
         : emptyState("💊", "No medications yet", "Add one below with its daily times.")}
       <h3>Add a medication</h3>
       <div id="medError"></div>
@@ -961,6 +1220,17 @@
         <label class="field">Daily times<span class="hint">Comma-separated 24-hour times,
           up to 8, for example 08:00, 20:00.</span>
           <input id="mTimes" lang="en" dir="ltr" inputmode="numeric" placeholder="08:00, 20:00"></label>
+        <div class="form-grid">
+          <label class="field">Supply on hand (optional)
+            <span class="hint">Tablets/units left. Leave empty to not track refill.</span>
+            <input id="mSupply" lang="en" dir="ltr" inputmode="decimal" placeholder="30"></label>
+          <label class="field">Units per dose
+            <span class="hint">For example 1, or 0.5 for half a tablet.</span>
+            <input id="mPerDose" lang="en" dir="ltr" inputmode="decimal" value="1"></label>
+          <label class="field">Refill reminder at
+            <span class="hint">Warn when supply falls to this many units.</span>
+            <input id="mThreshold" lang="en" dir="ltr" inputmode="decimal" value="7"></label>
+        </div>
         <label class="field">Note (optional)<input id="mNote" lang="en" dir="ltr" maxlength="500"
           placeholder="For example: with food"></label>
         <button type="submit" class="primary-btn wide">Add medication</button>
@@ -976,22 +1246,47 @@
     }));
     $$("[data-toggle-med]", $("#sheetBody")).forEach((b) => b.addEventListener("click", () => {
       const med = state.medications.find((m) => m.id === b.dataset.toggleMed);
-      if (med) { med.active = !med.active; savedToast(save(), med.name +
-        (med.active ? " resumed." : " paused.")); render(); openMedsRefresh(); }
+      if (med) { med.active = !med.active; const ok = save();
+        if (!ok) med.active = !med.active;
+        savedToast(ok, med.name + (med.active ? " resumed." : " paused."));
+        render(); openMedsRefresh(); }
     }));
     $$("[data-del-med]", $("#sheetBody")).forEach((b) => b.addEventListener("click", () => {
       if (!confirm("Delete this medication? Past taken entries stay in your log.")) return;
+      const prevMeds = state.medications;
       state.medications = state.medications.filter((m) => m.id !== b.dataset.delMed);
-      savedToast(save(), "Medication deleted."); render(); openMedsRefresh();
+      const ok = save();
+      if (!ok) state.medications = prevMeds;
+      savedToast(ok, "Medication deleted."); render(); openMedsRefresh();
     }));
+    $$("[data-refill]", $("#sheetBody")).forEach((b) => b.addEventListener("click", () =>
+      openRefill(b.dataset.refill)));
     $("#medForm").addEventListener("submit", (ev) => {
       ev.preventDefault();
       const times = Core.normalizeDigits($("#mTimes").value)
         .split(/[,\s]+/).map((t) => t.trim()).filter(Boolean)
         .map((t) => { const p = t.split(":"); return p.length === 2
           ? p[0].padStart(2, "0") + ":" + p[1].padStart(2, "0") : t; });
+      const numVal = (id) => { const v = Core.normalizeDigits($(id).value).trim();
+        return v === "" ? null : Core.strictNum(v); };
+      const supply = numVal("#mSupply"), perDose = numVal("#mPerDose"),
+        threshold = numVal("#mThreshold");
+      const badSupply = (supply != null && (supply < 0 || supply > 100000)) ||
+        (perDose != null && (perDose <= 0 || perDose > 100)) ||
+        (threshold != null && (threshold < 0 || threshold > 100000)) ||
+        ["#mSupply", "#mPerDose", "#mThreshold"].some((id) =>
+          Core.normalizeDigits($(id).value).trim() !== "" && numVal(id) == null);
       const med = Core.normalizeMedication({ name: $("#mName").value,
-        dose: $("#mDose").value, times, note: $("#mNote").value, active: true });
+        dose: $("#mDose").value, times, note: $("#mNote").value, active: true,
+        supply, unitsPerDose: perDose == null ? 1 : perDose,
+        refillThreshold: threshold == null ? 7 : threshold,
+        createdAt: Date.now() });
+      if (badSupply) {
+        $("#medError").innerHTML = `<div class="error-box" role="alert">
+          Please check supply (0 to 100,000), units per dose (above 0), and
+          the refill reminder level.</div>`;
+        return;
+      }
       if (!med || (times.length && med.times.length !== new Set(times).size)) {
         $("#medError").innerHTML = `<div class="error-box" role="alert">
           Please add a name and valid 24-hour times such as 08:00, 20:00.</div>`;
@@ -1003,7 +1298,11 @@
         return;
       }
       state.medications.push(med);
-      savedToast(save(), "Medication added: " + med.name + ".");
+      if (!save()) {
+        state.medications = state.medications.filter((m) => m.id !== med.id);
+        toast(FULL_MSG); render(); return;
+      }
+      toast("Medication added: " + med.name + ".");
       render(); openMedsRefresh();
     });
   }
@@ -1011,6 +1310,342 @@
   function openMedsRefresh() {
     const wasOpen = !$("#sheet").hidden;
     openMeds(wasOpen);
+  }
+
+  /* ---------- Refill ---------- */
+  function openRefill(medId) {
+    const med = state.medications.find((m) => m.id === medId);
+    if (!med) return;
+    openSheet("Refill " + med.name, `
+      <p class="muted">Current supply: ${esc(refillText(med))}.
+        Adding a refill increases the tracked supply; marking a dose taken
+        decreases it by ${Core.fmtNum(med.unitsPerDose, 2)} unit(s).</p>
+      <div id="refillError"></div>
+      <form id="refillForm" autocomplete="off" novalidate>
+        <label class="field">Units received
+          <span class="hint">For example 30 for a pack of 30 tablets.
+          Persian and Arabic digits are accepted.</span>
+          <input id="rAmount" lang="en" dir="ltr" inputmode="decimal" placeholder="30"></label>
+        <label class="field">Or set exact supply (optional)
+          <span class="hint">Use after counting what you actually have.
+          Leave empty to add the refill above.</span>
+          <input id="rExact" lang="en" dir="ltr" inputmode="decimal" placeholder=""></label>
+        <div class="btn-row">
+          <button type="button" class="ghost-btn" id="refillBack">Back</button>
+          <button type="submit" class="primary-btn">Save refill</button>
+        </div>
+      </form>`, { replace: true });
+    $("#refillBack").addEventListener("click", () => openMeds(true));
+    $("#refillForm").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const numVal = (id) => { const v = Core.normalizeDigits($(id).value).trim();
+        return v === "" ? null : Core.strictNum(v); };
+      const amount = numVal("#rAmount"), exact = numVal("#rExact");
+      const bad = (amount == null && exact == null) ||
+        (amount != null && (amount <= 0 || amount > 100000)) ||
+        (exact != null && (exact < 0 || exact > 100000));
+      if (bad) {
+        $("#refillError").innerHTML = `<div class="error-box" role="alert">
+          Enter units received (above 0) or an exact supply count.</div>`;
+        return;
+      }
+      const prev = med.supply;
+      med.supply = exact != null ? exact
+        : Math.min(100000, Math.round(((med.supply || 0) + amount) * 100) / 100);
+      if (!save()) { med.supply = prev; toast(FULL_MSG); return; }
+      toast(med.name + " supply updated: " + refillText(med) + ".");
+      render(); openMeds(true);
+    });
+  }
+
+  /* ---------- Custom metrics ---------- */
+  function openCustomMetrics(replace) {
+    openSheet("Custom metrics", `
+      <p class="muted">Define your own metric with a name, unit and plausible
+        range — for example temperature, pain score, or glasses of tea.
+        Custom metrics appear in Quick add, Trends, the clinician report
+        and CSV export, free and offline like everything else.</p>
+      ${state.customMetrics.length ? state.customMetrics.map((m) => `
+        <div class="list-row"><div class="grow">
+          <div class="title">✦ ${esc(m.name)}</div>
+          <div class="muted small">${esc(m.unit)} · range
+            ${Core.fmtNum(m.min, 2)} to ${Core.fmtNum(m.max, 2)} ·
+            ${Core.fmtNum(state.entries.filter((e) =>
+              e.type === "custom" && e.metricId === m.id).length)} entries</div></div>
+          <button type="button" class="gold-btn" data-add-custom="${esc(m.id)}">Log</button>
+          <button type="button" class="danger-btn" data-del-custom="${esc(m.id)}">Delete</button>
+        </div>`).join("")
+        : emptyState("✦", "No custom metrics yet", "Add your first one below.")}
+      <h3>Add a custom metric</h3>
+      <div id="cmError"></div>
+      <form id="cmForm" autocomplete="off" novalidate>
+        <label class="field">Name<input id="cmName" lang="en" dir="ltr" maxlength="40"
+          placeholder="For example: Temperature"></label>
+        <label class="field">Unit<input id="cmUnit" lang="en" dir="ltr" maxlength="16"
+          placeholder="For example: °C, /10, glasses"></label>
+        <div class="form-grid">
+          <label class="field">Lowest plausible value
+            <input id="cmMin" lang="en" dir="ltr" inputmode="decimal" placeholder="34"></label>
+          <label class="field">Highest plausible value
+            <input id="cmMax" lang="en" dir="ltr" inputmode="decimal" placeholder="43"></label>
+        </div>
+        <p class="muted small">The range only catches typos. It is not a
+          medical judgement about your readings.</p>
+        <button type="submit" class="primary-btn wide">Add custom metric</button>
+      </form>`, { replace: !!replace });
+    bindCommon($("#sheetBody"));
+    $$("[data-del-custom]", $("#sheetBody")).forEach((b) =>
+      b.addEventListener("click", () => {
+        const cm = state.customMetrics.find((m) => m.id === b.dataset.delCustom);
+        if (!cm) return;
+        if (!confirm("Delete the " + cm.name + " metric definition? " +
+            "Past entries stay in your log, report and CSV with their " +
+            "name and unit.")) return;
+        const prev = state.customMetrics;
+        state.customMetrics = state.customMetrics.filter((m) => m.id !== cm.id);
+        if (!save()) { state.customMetrics = prev; toast(FULL_MSG); return; }
+        toast(cm.name + " deleted. Past entries were kept.");
+        render(); openCustomMetrics(true);
+      }));
+    $("#cmForm").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const numVal = (id) => { const v = Core.normalizeDigits($(id).value).trim();
+        return v === "" ? null : Core.strictNum(v); };
+      const cm = Core.normalizeCustomMetric({ name: $("#cmName").value,
+        unit: $("#cmUnit").value, min: numVal("#cmMin"), max: numVal("#cmMax") });
+      const fail = (msg) => { $("#cmError").innerHTML =
+        `<div class="error-box" role="alert">${esc(msg)}</div>`; };
+      if (!cm) return fail("Add a name and unit, and a lowest value below " +
+        "the highest value.");
+      if (state.customMetrics.some((m) =>
+          m.name.toLowerCase() === cm.name.toLowerCase())) {
+        return fail("A custom metric with that name already exists.");
+      }
+      if (state.customMetrics.length >= Core.LIMITS.customMetrics) {
+        return fail("Custom metric list is full (" +
+          Core.LIMITS.customMetrics + "). Delete one first.");
+      }
+      state.customMetrics.push(cm);
+      if (!save()) {
+        state.customMetrics = state.customMetrics.filter((m) => m.id !== cm.id);
+        toast(FULL_MSG); return;
+      }
+      toast("Custom metric added: " + cm.name + ".");
+      render(); openCustomMetrics(true);
+    });
+  }
+
+  /* ---------- Clinician report & CSV export ---------- */
+  function saveOutcomeToast(r, okMsg, what) {
+    if (r.ok) toast(okMsg);
+    else if (r.reason === "timeout")
+      toast(what + " could not be confirmed in time, so nothing was " +
+        "marked saved. Check the file before relying on it.");
+    else if (r.cancelled && r.unconfirmed)
+      toast(what + " was cancelled or could not be confirmed, so nothing was marked saved.");
+    else if (r.cancelled) toast(what + " was not saved (cancelled).");
+    else if (r.busy) toast("Finish the current save first.");
+    else if (r.reason === "no-native-save")
+      toast(what + " is not available in this Android build, so nothing was saved. Update HealthForge and try again.");
+    else if (r.reason === "too-large") toast("This file is too large to save on this device.");
+    else if (r.reason === "failed-restored")
+      toast(what + " failed; your previous file was restored unchanged.");
+    else if (r.reason === "failed-damaged")
+      toast(what + " failed and your previous file may have changed. Check it before relying on it.");
+    else toast(what + " failed. No new file was saved. Please try again.");
+  }
+  function openReport() {
+    const today = Core.dateKey(Date.now());
+    const metricOptions = [
+      ...Core.REPORT_METRICS.map((t) => [t, Core.TYPE_LABEL[t]]),
+      ["medtaken", "Medication taken"],
+      ...state.customMetrics.map((m) => ["custom:" + m.id, "✦ " + m.name]),
+      ...[...new Map(state.entries
+        .filter((e) => e.type === "custom" &&
+          !state.customMetrics.some((m) => m.id === e.metricId))
+        .map((e) => [e.metricId, e])).values()]
+        .map((e) => ["custom:" + e.metricId, "✦ " + e.name + " (past entries)"])
+    ];
+    openSheet("Report & export", `
+      <p class="muted">A clear summary of your own log to show or send to a
+        clinician: chosen metrics, date range, and medication adherence.
+        Generated on this phone, offline. It contains health data — share
+        it only with people you trust.</p>
+      ${Core.hasSampleData(state) ? `<p class="muted"><strong>Sample data is
+        excluded</strong> from this report, the CSV export and pattern
+        insights.</p>` : ""}
+      <div class="chips" role="group" aria-label="Date range presets">
+        ${[7, 30, 90, 365].map((d) =>
+          `<button type="button" class="chip ${d === 30 ? "active" : ""}"
+             data-range-days="${d}">Last ${d} days</button>`).join("")}
+      </div>
+      <div class="form-grid">
+        <label class="field">From<input id="repFrom" type="date" lang="en" dir="ltr"
+          value="${Core.addDaysKey(today, -29)}"></label>
+        <label class="field">To<input id="repTo" type="date" lang="en" dir="ltr"
+          value="${today}"></label>
+      </div>
+      <h3>Include metrics</h3>
+      <div class="check-grid">${metricOptions.map(([id, label]) => `
+        <label class="check-item"><input type="checkbox" data-rep-metric="${esc(id)}"
+          checked> ${esc(label)}</label>`).join("")}</div>
+      <div id="repError"></div>
+      <div class="btn-row">
+        <button type="button" class="gold-btn" id="repPreviewBtn">Preview report</button>
+      </div>
+      <div id="repPreview"></div>
+      <div class="btn-row">
+        <button type="button" class="primary-btn" id="repPrintBtn">Print / Save PDF</button>
+        <button type="button" class="ghost-btn" id="repHtmlBtn">Save printable file</button>
+        <button type="button" class="ghost-btn" id="repCsvBtn">Export CSV</button>
+      </div>
+      <p class="muted small">Print / Save PDF opens the system print screen,
+        where you can print or save a PDF. The printable file and CSV are
+        saved through the system file picker; cancelling saves nothing.
+        CSV cells are guarded so notes cannot run as spreadsheet formulas.</p>
+      <div class="disclaimer" role="note"><strong>Not medical advice.</strong>
+        ${esc(Core.DISCLAIMER)}</div>`);
+    const readOpts = () => {
+      const fromKey = $("#repFrom").value, toKey = $("#repTo").value;
+      const metrics = $$("[data-rep-metric]", $("#sheetBody"))
+        .filter((c) => c.checked).map((c) => c.dataset.repMetric);
+      const fail = (msg) => { $("#repError").innerHTML =
+        `<div class="error-box" role="alert">${esc(msg)}</div>`; return null; };
+      if (!Core.keyToTs(fromKey) || !Core.keyToTs(toKey)) {
+        return fail("Choose a valid From and To date.");
+      }
+      if (fromKey > toKey) return fail("The From date is after the To date.");
+      const span = Math.round((Core.keyToTs(toKey) - Core.keyToTs(fromKey)) /
+        86400000) + 1;
+      if (span > Core.LIMITS.reportDays) {
+        return fail("Reports cover at most " + Core.LIMITS.reportDays +
+          " days. Shorten the range and try again.");
+      }
+      if (!metrics.length) return fail("Choose at least one metric.");
+      $("#repError").innerHTML = "";
+      return { fromKey, toKey, metrics, now: Date.now() };
+    };
+    $$("[data-range-days]", $("#sheetBody")).forEach((b) =>
+      b.addEventListener("click", () => {
+        $$("[data-range-days]", $("#sheetBody")).forEach((x) =>
+          x.classList.toggle("active", x === b));
+        const d = Number(b.dataset.rangeDays);
+        $("#repTo").value = today;
+        $("#repFrom").value = Core.addDaysKey(today, -(d - 1));
+      }));
+    $("#repPreviewBtn").addEventListener("click", () => {
+      const opts = readOpts(); if (!opts) return;
+      const report = Core.buildReport(state, opts);
+      const num = (v) => v == null ? "—" : Core.fmtNum(v, v % 1 ? 2 : 0);
+      $("#repPreview").innerHTML = `
+        <h3>${esc(Core.fmtDate(Core.keyToTs(report.fromKey)))} –
+          ${esc(Core.fmtDate(Core.keyToTs(report.toKey)))}</h3>
+        <div class="table-scroll"><table class="report-table">
+          <thead><tr><th>Metric</th><th>Entries</th><th>Average</th>
+          <th>Range</th><th>Last</th></tr></thead>
+          <tbody>${report.metrics.map((m) => `<tr>
+            <td>${esc(m.label)} <span class="muted">(${esc(m.unit)})</span></td>
+            <td>${m.entries}</td><td>${num(m.avg)}</td>
+            <td>${m.min == null ? "—" : num(m.min) + " – " + num(m.max)}</td>
+            <td>${num(m.last)}</td></tr>`).join("")}</tbody></table></div>
+        <p class="muted small">${report.adherence.adherencePct == null
+          ? "Medication adherence: not enough scheduled slots in this range."
+          : "Medication adherence: " +
+            Core.fmtNum(report.adherence.adherencePct, 1) + "% taken (" +
+            report.adherence.taken + " of " + report.adherence.scheduled +
+            " scheduled slots, " + report.adherence.missed + " missed)."}
+          Based on the current schedule.</p>
+        ${report.sampleExcluded ? `<p class="muted small"><strong>Sample data
+          excluded:</strong> ${Core.fmtNum(report.sampleExcluded)} labelled
+          sample entries in this range were not included.</p>` : ""}`;
+    });
+    $("#repPrintBtn").addEventListener("click", () => {
+      if (printPending) {
+        toast("A print is already in progress. Finish or cancel it first.");
+        return;
+      }
+      const opts = readOpts(); if (!opts) return;
+      const report = Core.buildReport(state, opts);
+      const area = $("#printReport");
+      area.innerHTML = Core.reportHtmlBody(report);
+      document.body.classList.add("printing-report");
+      const native = window.HealthForgeNative;
+      if (native && typeof native.printReport === "function") {
+        /* Async bridge (fresh7 N1): the shell reports the real
+           outcome via __healthforgePrint. Never block the page
+           waiting, and never claim the print screen opened (or
+           failed) before the shell actually says so. */
+        printPending = true;
+        $("#repPrintBtn").disabled = true;
+        let confirmed = false;
+        window.__healthforgePrint = (outcome) => {
+          if (outcome === "started") {
+            confirmed = true;
+            clearTimeout(printConfirmTimer); printConfirmTimer = 0;
+            toast("Opening the system print screen. Choose a printer or Save as PDF.");
+          } else if (outcome === "done") {
+            window.__healthforgePrint = null;
+            endPrint();
+          } else { /* failed */
+            window.__healthforgePrint = null;
+            endPrint();
+            toast("The print screen could not be opened. Save the printable file instead.");
+          }
+        };
+        printConfirmTimer = setTimeout(() => {
+          /* No confirmation yet is UNKNOWN, not failure: the print
+             screen may still appear, and a late 'started'/'done'
+             is still honoured above. Say exactly that. */
+          if (!confirmed && printPending)
+            toast("The print screen has not confirmed yet. If it does not appear, save the printable file instead.");
+        }, 15000);
+        try {
+          native.printReport("HealthForge report " + report.fromKey +
+            " to " + report.toKey);
+        } catch {
+          window.__healthforgePrint = null;
+          endPrint();
+          toast("The print screen could not be opened. Save the printable file instead.");
+        }
+        return;
+      }
+      /* Web: window.print() itself is the dialog; claim nothing
+         about the outcome, and clear the report on afterprint. */
+      printPending = true;
+      const done = () => { window.removeEventListener("afterprint", done); endPrint(); };
+      window.addEventListener("afterprint", done);
+      try { window.print(); } catch {
+        window.removeEventListener("afterprint", done);
+        endPrint();
+        toast("The print screen could not be opened. Save the printable file instead.");
+        return;
+      }
+      /* Some browsers return from print() only after the dialog and
+         never fire afterprint; do not strand the report in the DOM. */
+      setTimeout(() => { if (printPending) done(); }, 60000);
+    });
+    $("#repHtmlBtn").addEventListener("click", () => {
+      const opts = readOpts(); if (!opts) return;
+      const report = Core.buildReport(state, opts);
+      const name = "healthforge-report-" + report.fromKey + "-to-" +
+        report.toKey + ".html";
+      Core.saveTextFile({ window, document, URL, Blob, setTimeout, clearTimeout },
+        name, "text/html", Core.buildReportHtml(report)).then((r) =>
+        saveOutcomeToast(r, "Printable report saved. Keep the file private.",
+          "Report"));
+    });
+    $("#repCsvBtn").addEventListener("click", () => {
+      const opts = readOpts(); if (!opts) return;
+      const csv = Core.buildCsv(state, opts);
+      const name = "healthforge-" + csv.fromKey + "-to-" + csv.toKey + ".csv";
+      Core.saveTextFile({ window, document, URL, Blob, setTimeout, clearTimeout },
+        name, "text/csv", csv.text).then((r) =>
+        saveOutcomeToast(r, "CSV exported: " + Core.fmtNum(csv.rows) +
+          " rows" + (csv.sampleExcluded ? "; " +
+            Core.fmtNum(csv.sampleExcluded) +
+            " sample entries excluded" : "") +
+          ". Keep the file private.", "CSV export"));
+    });
   }
 
   /* ---------- Goals & profile ---------- */
@@ -1046,8 +1681,17 @@
     $("#goalCancel").addEventListener("click", () => closeSheet());
     $("#goalForm").addEventListener("submit", (ev) => {
       ev.preventDefault();
-      const num = (id) => { const s = Core.normalizeDigits($(id).value).trim();
-        return s === "" ? null : Core.strictNum(s); };
+      /* Empty means clear/keep; a non-empty typo is an error, never a
+         silent clear of height/target or a false "Goals saved." */
+      const fields = ["#gHeight", "#gWater", "#gSteps", "#gSleep", "#gWeight"]
+        .map((id) => [id, Core.parseNumericField($(id).value)]);
+      if (fields.some(([, f]) => f.state === "invalid")) {
+        $("#goalError").innerHTML = `<div class="error-box" role="alert">
+          One of the values is not a number. Nothing was changed;
+          fix it or clear the field, then save again.</div>`;
+        return;
+      }
+      const num = (id) => fields.find(([x]) => x === id)[1].value;
       const heightRaw = num("#gHeight");
       const candidate = Core.normalizeState({ ...state,
         profile: { heightCm: heightRaw == null ? null
@@ -1071,8 +1715,11 @@
           steps 500 to 100,000, sleep 3 to 16 hours, plus height and target weight.</div>`;
         return;
       }
+      const previous = state;
       state = candidate;
-      savedToast(save(), "Goals saved."); closeSheet(); render();
+      const ok = save();
+      if (!ok) { state = previous; toast(FULL_MSG); return; }
+      savedToast(ok, "Goals saved."); closeSheet(); render();
     });
   }
 
@@ -1135,6 +1782,11 @@
       <p class="muted small" id="notifyStatus">${esc(initialStatus)}</p>
       <div class="btn-row"><button type="button" class="primary-btn" id="sSave">Save settings</button></div>`);
     $("#sSave").addEventListener("click", async () => {
+      const prevSettings = { ...state.settings };
+      const revertSettings = (ok) => {
+        if (!ok) { state.settings = prevSettings; applyMotion(); }
+        return ok;
+      };
       state.settings.units = $("#sUnits").value === "imperial" ? "imperial" : "metric";
       state.settings.reducedMotion = $("#sMotion").checked;
       state.settings.notify = $("#sNotify").checked;
@@ -1146,7 +1798,7 @@
            status text to match reality. */
         const status = $("#notifyStatus");
         if (status) status.textContent = "Waiting for system permission…";
-        const ok = save();
+        const ok = revertSettings(save());
         applyMotion(); render(); startReminders();
         savedToast(ok, "Settings saved. Checking notification permission…");
         try { bridge.requestNotifications(); }
@@ -1165,14 +1817,14 @@
         if (status) status.textContent =
           "Notification permission was not granted, so medication " +
           "notifications are off. In-app due reminders still work.";
-        const ok = save();
+        const ok = revertSettings(save());
         applyMotion(); render(); startReminders();
         savedToast(ok, "Settings saved. Notifications are off because " +
           "permission was not granted; in-app reminders still work.");
         return;
       }
-      const ok = save();
-      applyMotion(); closeSheet(); render(); startReminders();
+      const ok = revertSettings(save());
+      applyMotion(); if (ok) closeSheet(); render(); startReminders();
       savedToast(ok, "Settings saved.");
     });
   }
@@ -1182,8 +1834,9 @@
     const hasSample = Core.hasSampleData(state);
     openSheet("Backup & data", `
       <p>Your data is stored only in this app on this phone.
-        ${Core.fmtNum(state.entries.length)} entries and
-        ${Core.fmtNum(state.medications.length)} medications.</p>
+        ${Core.fmtNum(state.entries.length)} entries,
+        ${Core.fmtNum(state.medications.length)} medications and
+        ${Core.fmtNum(state.customMetrics.length)} custom metrics.</p>
       <div class="btn-row">
         <button type="button" class="gold-btn" id="exportBtn">Export backup (JSON)</button>
         <button type="button" class="ghost-btn" id="importBtn">Import backup</button>
@@ -1221,12 +1874,15 @@
           "Remove old entries or shorten long notes, then export again.");
         return;
       }
-      const dropped = report.droppedEntries + report.droppedMedications;
+      const dropped = report.droppedEntries + report.droppedMedications +
+        (report.droppedCustomMetrics || 0);
       if (dropped && !confirm("Export " + Core.fmtNum(report.entries) +
-          " entries and " + Core.fmtNum(report.medications) + " medications? " +
-          Core.fmtNum(report.droppedEntries) + " entries and " +
-          Core.fmtNum(report.droppedMedications) +
-          " medications are invalid or over the limit and would NOT be " +
+          " entries, " + Core.fmtNum(report.medications) + " medications and " +
+          Core.fmtNum(report.customMetrics) + " custom metrics? " +
+          Core.fmtNum(report.droppedEntries) + " entries, " +
+          Core.fmtNum(report.droppedMedications) + " medications and " +
+          Core.fmtNum(report.droppedCustomMetrics || 0) +
+          " custom metrics are invalid or over the limit and would NOT be " +
           "included in this backup.")) return;
       /* Real platform save path; a native failure never falls through
          to a blob download (saves nothing in Android WebView) with a
@@ -1249,7 +1905,11 @@
         else if (r.reason === "no-native-save")
           toast("Export is not available in this Android build, so nothing was saved. Update HealthForge and try again.");
         else if (r.reason === "too-large") toast("This backup is too large to save on this device.");
-        else toast("Export failed, so nothing was saved. Please try again.");
+        else if (r.reason === "failed-restored")
+          toast("Export failed; your previous file was restored unchanged.");
+        else if (r.reason === "failed-damaged")
+          toast("Export failed and your previous file may have changed. Check it before relying on it.");
+        else toast("Export failed. No new file was saved. Please try again.");
       });
     });
     $("#importBtn").addEventListener("click", () => $("#importFile").click());
@@ -1266,7 +1926,15 @@
       if (!confirm("This cannot be undone. Erase everything now?")) return;
       const previous = state;
       state = Core.defaultState();
-      if (!save()) { state = previous; toast(FULL_MSG); return; }
+      let erased = save();
+      try {
+        /* The preserved unreadable copy holds health data too:
+           Erase all must remove it, not leave it behind. */
+        localStorage.removeItem(KEY + ".corrupt");
+        if (localStorage.getItem(KEY + ".corrupt") !== null) erased = false;
+      } catch { erased = false; }
+      if (!erased) { state = previous; save(); toast(FULL_MSG); return; }
+      corruptRaw = null; clearCorruptBanners();
       toast("All data erased."); closeSheet(); render();
     });
   }
@@ -1292,6 +1960,8 @@
         result.state.medications.length + " medications" +
         (result.dropped ? ", " + result.dropped + " invalid entries dropped" : "") +
         (result.droppedMeds ? ", " + result.droppedMeds + " invalid medications dropped" : "") +
+        (result.droppedCustomMetrics ? ", " + result.droppedCustomMetrics +
+          " invalid custom metrics dropped" : "") +
         ".")) return;
     const previous = state;
     state = result.state;
@@ -1303,13 +1973,17 @@
         "Your current data was kept.");
       return;
     }
+    try { localStorage.removeItem(KEY + ".corrupt"); corruptRaw = null; clearCorruptBanners(); }
+    catch { /* kept copy remains; banner stays */ }
     closeSheet(); render();
     toast("Backup imported: " + Core.fmtNum(result.state.entries.length) +
       " entries, " + Core.fmtNum(result.state.medications.length) +
       " medications" +
-      (result.dropped || result.droppedMeds
-        ? "; " + Core.fmtNum(result.dropped) + " entries and " +
-          Core.fmtNum(result.droppedMeds) + " medications were dropped as invalid"
+      (result.dropped || result.droppedMeds || result.droppedCustomMetrics
+        ? "; " + Core.fmtNum(result.dropped) + " entries, " +
+          Core.fmtNum(result.droppedMeds) + " medications and " +
+          Core.fmtNum(result.droppedCustomMetrics || 0) +
+          " custom metrics were dropped as invalid"
         : "") + ".");
   });
 
@@ -1325,7 +1999,7 @@
         <img src="icon-192.png" alt="HealthForge icon" width="96" height="96"
           class="about-icon">
         <h3 class="about-name">HealthForge</h3>
-        <p class="muted flush">FORGE family · by A.R.J · Android</p>
+        <p class="muted flush">FORGE family · Android</p>
       </div>
       <h3>Free in this release</h3>
       ${Core.FEATURES.map((f) => `<div class="list-row"><span aria-hidden="true">◆</span>
@@ -1345,7 +2019,7 @@
     const schedule = Core.medSchedule(state, Core.dateKey(Date.now()), Date.now());
     for (const s of schedule) {
       const id = Core.dateKey(Date.now()) + "@" + s.medId + "@" + s.slot;
-      if (s.status === "due" && !notifiedSlots.has(id)) {
+      if (s.status === "due" && s.sample !== true && !notifiedSlots.has(id)) {
         notifiedSlots.add(id);
         if (state.settings.notify && !document.hidden) {
           const title = "HealthForge medication due";

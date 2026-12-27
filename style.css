@@ -25,7 +25,7 @@ body{overflow:hidden}
 /* Shell is exactly 100dvh, #main is the only scroller and ends
    above the in-flow tab bar, so it can never float over cards/text
    at any scroll position. */
-#app{max-width:760px;margin:0 auto;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+#app{max-width:760px;margin:0 auto;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
 #topbar{flex:0 0 auto;display:flex;align-items:center;gap:12px;
   padding:calc(12px + env(safe-area-inset-top)) 16px 12px;
   background:rgba(11,11,15,.92);backdrop-filter:blur(10px);
@@ -168,7 +168,7 @@ input[type="checkbox"]{width:22px;height:22px;accent-color:var(--red);vertical-a
 #sheetScrim{position:fixed;inset:0;background:rgba(4,4,7,.72);z-index:40;animation:fadeIn .2s ease}
 @keyframes fadeIn{from{opacity:0}to{opacity:1}}
 #sheet{position:fixed;left:50%;transform:translateX(-50%);bottom:0;z-index:41;
-  width:min(760px,100%);max-height:92dvh;overflow:auto;background:linear-gradient(180deg,#1a1a24,#12121a);
+  width:min(760px,100%);max-height:92vh;max-height:92dvh;overflow:auto;background:linear-gradient(180deg,#1a1a24,#12121a);
   border:1px solid var(--line);border-bottom:0;border-radius:24px 24px 0 0;padding:18px;
   padding-bottom:calc(18px + env(safe-area-inset-bottom));box-shadow:var(--shadow);
   animation:sheetIn .34s cubic-bezier(.22,1,.36,1)}
@@ -230,7 +230,7 @@ button.metric{text-align:left;width:100%}
 .dot-inline{display:inline-block}
 .dot-water{background:#4db8e8}.dot-weight{background:#f2c14e}.dot-sleep{background:#9a8cff}
 .dot-steps{background:#57c785}.dot-heart{background:#ff4b52}.dot-bp{background:#e8232e}
-.dot-glucose{background:#ff8a5c}.dot-mood{background:#ffd166}.dot-medtaken{background:#c99327}
+.dot-glucose{background:#ff8a5c}.dot-mood{background:#ffd166}.dot-medtaken{background:#c99327}.dot-custom{background:#57c785}
 .disclaimer.spaced{margin-top:16px}
 .about-head{text-align:center;padding:6px 0 2px}
 .about-icon{border-radius:24px}
@@ -254,3 +254,32 @@ button.metric{text-align:left;width:100%}
 .drawer-foot .foot-note{margin:10px 0 0;text-align:center}
 @media(prefers-reduced-motion:reduce){.arj-links a{transition:none}}
 .arj-copy{margin:5px 0 0;text-align:center;color:#aa9c78;font-size:11px;letter-spacing:.4px}
+
+/* Report / custom metrics */
+.check-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}
+@media (max-width:430px){.check-grid{grid-template-columns:1fr}}
+.check-item{display:flex;align-items:center;gap:8px;background:var(--panel2);
+  border:1px solid var(--line);border-radius:13px;padding:11px 12px;font-weight:600;
+  min-height:48px;overflow-wrap:anywhere}
+.check-item input{width:22px;height:22px;flex:0 0 auto;margin:0}
+.table-scroll{overflow-x:auto;max-width:100%;border:1px solid var(--line);
+  border-radius:13px;margin:10px 0}
+.report-table{border-collapse:collapse;width:100%;font-size:13.5px;min-width:420px}
+.report-table th,.report-table td{border-bottom:1px solid var(--line);
+  padding:8px 10px;text-align:left;overflow-wrap:anywhere}
+.report-table th{color:var(--gold)}
+#printReport{display:none}
+@media print{
+  body.printing-report #app,body.printing-report #drawer,
+  body.printing-report #drawerScrim,body.printing-report #sheet,
+  body.printing-report #sheetScrim,body.printing-report #toast{display:none!important}
+  body.printing-report{background:#fff;color:#111;overflow:visible}
+  body.printing-report #printReport{display:block;font:14px/1.5 system-ui,sans-serif;
+    color:#111;margin:12mm}
+  #printReport h1{font-size:22px}#printReport h2{font-size:17px;margin-top:22px}
+  #printReport table{border-collapse:collapse;width:100%;font-size:12px}
+  #printReport th,#printReport td{border:1px solid #bbb;padding:5px 7px;
+    text-align:left;vertical-align:top;overflow-wrap:anywhere}
+  #printReport th{background:#eee}
+  #printReport .note{color:#444;font-size:12px}
+}

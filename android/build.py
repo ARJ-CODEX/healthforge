@@ -15,7 +15,7 @@ JAR = NB / "toolchain/android-sdk/platforms/android-35/android.jar"
 JDK = NB / "toolchain/jdk21"
 SIGN = ROOT / "native-signing"
 EXPECTED = "9aa27638b892a5b50a9501d4039a158b54abbb75e5b633234c76dacfa7e9afdc"
-VERSION = "1.0.3"
+VERSION = "1.0.5"
 PKG = "com.arj.healthforge"
 import os
 env = dict(os.environ, JAVA_HOME=str(JDK),
@@ -113,7 +113,7 @@ def main():
     pkg_info = re.search(
         r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'",
         badging).groups()
-    assert pkg_info == (PKG, "10003", VERSION), pkg_info
+    assert pkg_info == (PKG, "10005", VERSION), pkg_info
     final_dex = {c for c in dex_classes(dest)
                  if c.startswith("L" + PKG.replace(".", "/") + "/")}
     assert final_dex == expected, (final_dex, expected)
@@ -129,15 +129,23 @@ def main():
 
     notes = out_dir / "RELEASE_NOTES.md"
     notes.write_text(
-        "# HealthForge 1.0.3 for Android\n\n"
-        "Private, local-only health tracking by A.R.J. No account, no cloud, "
+        "# HealthForge 1.0.5 for Android\n\n"
+        "Private, local-only health tracking. No account, no cloud, "
         "no internet permission.\n\n"
         "- Today dashboard with animated water, steps, and sleep goal rings; "
         "hamburger drawer and bottom-tab navigation.\n"
         "- Logs for water, weight/BMI, sleep, steps/activity, heart rate, "
         "blood pressure, glucose, and mood, with notes and back-dating.\n"
         "- Medication list with in-app due reminders and honest background-"
-        "alarm limits.\n"
+        "alarm limits, refill tracking with supply and refill-by estimate, "
+        "30-day adherence percentage and missed-dose history.\n"
+        "- Clinician report: chosen metrics and date range with medication "
+        "adherence, print or save as PDF through the system print screen, "
+        "a printable report file, and CSV export with spreadsheet-formula "
+        "guarding, all through the system file picker.\n"
+        "- Custom metrics with your own name, unit and plausible range in "
+        "quick add, trends, report and CSV; sample-honest correlation "
+        "insights in plain language (patterns need 14 paired days).\n"
         "- Animated trend charts, history calendar, filterable log, goals, "
         "metric/imperial units, reduced motion.\n"
         "- Hostile-safe backup export/import through the system file picker, "
@@ -151,6 +159,8 @@ def main():
         "- Back law: Back on the main screen asks Stay/Exit; unsaved edits ask "
         "Discard/Keep editing instead of being lost silently.\n"
         "- Hardening: additive removable sample data, correct back-dated ordering, unified backup limits with verified imports, honest export outcomes, and build-time asset verification.\n"
+        "- Removed the standalone credit text from the app "
+        "interface; the © A.R.J line under the A.R.J link icons remains.\n"
         "- A.R.J link icons: GitHub, apps home "
         "(https://arj-apps.pages.dev), and coffee donate "
         "(https://arj-donate.pages.dev) circular icons with the updated "
